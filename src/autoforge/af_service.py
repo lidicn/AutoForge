@@ -3310,7 +3310,14 @@ def live_run(
 
     if clock is None:
         clock = VirtualTimeSource(SystemTimeSource().now())
-    runtime = build_runtime(graph, clock=clock)
+    # AF-833（2026-11-22 任务单实测）：`build_runtime` 的 `dry_run` 缺省是 **True**，而本函数
+    # 早前只把 **HA** 适配器换成真实传输（下面 `HAAdapter(transport=transport, dry_run=False)`
+    # 再 register 覆盖），TV／MA／收件箱三个适配器**留在 dry_run=True** —— 于是真机下发面上
+    # `tv.morning_news` 这类非 HA 动作只回一句 `{"dry_run": True, …}` 就结束，设备一动未动，
+    # 而回执照样记 `TASK_ORDER_FINISHED status=done`（**假绿**：比失败更坏）。
+    # 修法＝整份 Runtime 按真机口径装配（`dry_run=False`）；HA 的真实传输仍在下面覆盖注入。
+    # ⛔ 不逐类 re-register：遗漏一类就再制造一个同样的假绿。
+    runtime = build_runtime(graph, clock=clock, dry_run=False)
     runtime.states = provider
     runtime.instances.states = provider
     runtime.scheduler.states = provider
