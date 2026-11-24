@@ -52,10 +52,11 @@ def test_real_src_is_clean_and_reports_the_range():
     proc = _run(SRC)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "出站护栏门禁干净" in proc.stdout
-    # 七个收口点：四个旁路站 + HTTPAdapter + `af_adapters/ma.py`（MA 取数）+ `af_adapters/tv.py`（TV MCP 取数，
-    # v1.30.13 批T 真接线新增 TvMcpHttpClient._post 第 7 站）都走 guarded_open；
+    # 收口点：四个旁路站 + HTTPAdapter + `af_adapters/ma.py`（MA 取数）+ `af_adapters/tv.py`
+    # （TV MCP 取数，v1.30.13 批T 真接线新增 TvMcpHttpClient._post）＋AF-834（2026-11-24）
+    # 新增 `af_history.fetch_ha_history`（HA recorder 取数）＝第 8 站，都走 guarded_open；
     # 自建 opener 2 处（收口点 + ha.py 的拒跟随）
-    assert "走 guarded_open 收口 7 处" in proc.stdout
+    assert "走 guarded_open 收口 8 处" in proc.stdout
     assert "裸 urlopen 0 处" in proc.stdout
 
 

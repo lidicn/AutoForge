@@ -4850,6 +4850,107 @@ def catalog_state(store: GraphStore, entity_id: str, caller: str = "") -> dict[s
     return state
 
 
+def entity_history(
+    store: GraphStore,
+    *,
+    entity_id: str = "",
+    name: str = "",
+    area: str = "",
+    start: str = "",
+    end: str = "",
+    aggregate: str = "both",
+    active_states: Any = None,
+    caller: str = "",
+) -> dict[str, Any]:
+    """按时间窗查实体状态历史／累计开启时长（AF-834 能力补缺，数据源＝HA recorder）。
+
+    与 `catalog_state` 的分工：那个只回答"**现在**是什么状态"，本函数回答
+    "**某个时间窗内**是什么状态、开了多久"。⛔ 不复用设备自带的累计传感器（口径不同，
+    拿它充当窗口时长就是错读数）。
+
+    实体入参两档（卡面「entity_id 或中文名」）：
+    - `entity_id` 直给（推荐；agent 先 `af_resolve_entity` 取到真实 ID）；
+    - `name` 中文名 ⇒ 走既有 `catalog.resolve` 解析，**fail-closed**：多候选且首档不是
+      high 置信就报歧义并列出候选，⛔ 不替调用方任选其一（与 `_bind_target` 同口径）。
+
+    留痕：成功与失败都落一条 `record_query`（"谁查了哪个实体的哪段历史"），
+    与列表浏览同一族；⛔ 不把状态值写进留痕（台账不是家里状态的副本）。
+    """
+    from . import af_history
+
+    cat = _catalog(store)
+    eid = str(entity_id or "").strip()
+    resolved_by = "entity_id"
+    if not eid:
+        wanted = str(name or "").strip()
+        if not wanted:
+            record_query(store, entity_id="history:?", caller=caller)
+            return af_history.HistoryError(
+                "E_HISTORY_ENTITY_REQUIRED",
+                "必须给出实体：entity_id（推荐）或 name（中文设备名）",
+                fix={"next_action": "af_resolve_entity"},
+            ).payload()
+        found = cat.resolve(wanted, area=str(area or "").strip())
+        cands = list(found.get("candidates") or [])
+        if not cands:
+            record_query(store, entity_id=f"history:?{wanted}", caller=caller)
+            return af_history.HistoryError(
+                "E_HISTORY_ENTITY_NOT_FOUND",
+                f"目录里没有匹配 {wanted!r} 的实体（可能尚未刷新目录，或名字不对）",
+                fix={"next_action": "af_resolve_entity", "name": wanted},
+            ).payload()
+        top = cands[0]
+        if len(cands) > 1 and str(top.get("confidence") or "") != "high":
+            record_query(store, entity_id=f"history:?{wanted}", caller=caller)
+            return af_history.HistoryError(
+                "E_HISTORY_ENTITY_AMBIGUOUS",
+                f"{wanted!r} 解析出 {len(cands)} 个候选且首档不是高置信："
+                f"请用 entity_id 明确指定（⛔ 不替你任选其一）",
+                fix={
+                    "next_action": "af_resolve_entity",
+                    "candidates": [str(item.get("entity_id") or "") for item in cands[:8]],
+                },
+            ).payload()
+        eid = str(top.get("entity_id") or "").strip()
+        resolved_by = str(top.get("matched_by") or "catalog")
+
+    try:
+        body = af_history.query(
+            ha_url=cat.ha_url,
+            ha_token=cat.ha_token,
+            timeout=cat.timeout,
+            entity_id=eid,
+            start=start,
+            end=end,
+            aggregate=aggregate,
+            active_states=active_states,
+            identity={"subject": caller},
+        )
+    except af_history.HistoryError as exc:
+        # 「窗口内没数据」与「实体根本不存在」是两件事：只有前者是数据问题，后者要指回去
+        # 重新解析实体。多花一次只读探测，换一句能直接照做的错误。
+        if exc.sub_code == "E_HISTORY_NO_DATA" and _history_entity_missing(cat, eid):
+            exc = af_history.HistoryError(
+                "E_HISTORY_ENTITY_NOT_FOUND",
+                f"实体 {eid} 不存在（HA 实时读不到，目录缓存里也没有）：先 af_resolve_entity 取真实 ID",
+                fix={"next_action": "af_resolve_entity", "entity_id": eid},
+            )
+        record_query(store, entity_id=eid, caller=caller)
+        return exc.payload()
+    body["resolved_by"] = resolved_by
+    record_query(store, entity_id=eid, caller=caller)
+    return body
+
+
+def _history_entity_missing(cat: Any, entity_id: str) -> bool:
+    """只读探测：该实体在 HA 实时态与目录缓存里是否都不存在（用于区分"无数据/不存在"）。"""
+    try:
+        probe = cat.get_state(entity_id)
+    except Exception:  # 探测失败不改判据：仍按"无数据"回报，⛔ 不把探测故障说成实体不存在
+        return False
+    return not bool(probe.get("ok", True))
+
+
 def catalog_snapshot(store: GraphStore) -> dict[str, Any]:
     """目录摘要（按域统计 + 区域列表 + 新鲜度；不 dump 全量实体）。"""
     return _catalog(store).snapshot()
