@@ -7,10 +7,10 @@
 
 ## 1. 它是什么
 
-`forge mcp` 以 **stdio** 模式启动一个零依赖的 MCP server，把 AutoForge 的全部能力以 **39 个工具**暴露给任意兼容 MCP 的 Agent。
+`forge mcp` 以 **stdio** 模式启动一个零依赖的 MCP server，把 AutoForge 的全部能力以 **40 个工具**暴露给任意兼容 MCP 的 Agent。
 Agent 端无需了解 REST：直接「说人话 → 查设备拿真 ID → 写 AF-Spec → `af_build` 过安全闸 → `af_simulate` 验证逻辑 → `af_save` 进待批队列」，由人在 WebUI/CLI 审批后落盘。
 
-> 注：`README.md` 旧写「21 个工具」，经多版扩展（v1.1.0 设备目录工具、v1.5.0 `af_experience`/`af_telemetry`、v1.29 执行授权/任务单/场景/配对族），现读 **39 个**。全集以 `af_mcp.TOOLS` 注册表与 `tools/list` 现读为准，本文件 §六 逐条列出（v1.30.10 前本表只列 24 条——MCP-13 缺口已补）。
+> 注：`README.md` 旧写「21 个工具」，经多版扩展（v1.1.0 设备目录工具、v1.5.0 `af_experience`/`af_telemetry`、v1.29 执行授权/任务单/场景/配对族），现读 **40 个**（v1.30.19 新增 f_get_entity_history：按时间窗查设备历史状态/开启时长，HA recorder 只读）。全集以 `af_mcp.TOOLS` 注册表与 `tools/list` 现读为准，本文件 §六 逐条列出（v1.30.10 前本表只列 24 条——MCP-13 缺口已补）。
 
 ## 2. 前置条件
 
@@ -75,7 +75,7 @@ Agent 配置文件里加一段 `mcpServers`：
 4. 真机下发：`af_live_run` 需服务端 `AUTOFORGE_LIVE_ENABLED=1` + `AUTOFORGE_HA_TOKEN` + 请求 `confirm=true`
    + 非空 `live_allow` 白名单且 IR 写目标 ⊆ 白名单（三重闸）。
 
-## 6. 39 个工具速查
+## 6. 40 个工具速查
 
 | 工具 | 能力 | scope |
 |---|---|---|
@@ -92,6 +92,7 @@ Agent 配置文件里加一段 `mcpServers`：
 | `af_remember_entity` | 设备名→entity_id 人工/agent 选型写入（v1.6.0 决策智能） | write |
 | `af_list_entities` | 全屋实体目录过滤浏览（读本地缓存，不触真实 HA） | None |
 | `af_get_entity_state` | 查某实体当前状态 | None |
+| `af_get_entity_history` | 按时间窗查某实体状态历史/累计开启时长（HA recorder 只读；窗口左闭右开 [start,end)，跨度上限 31 天；fail-closed 不返近似值） | read |
 | `af_catalog` | 设备目录摘要（按域统计＋区域，防数千实体撑爆上下文） | None |
 | `af_build` | 第一道闸：校验自动化 IR | None |
 | `af_compile_spec` | AF-Spec 文本语法编译成 IR（同一份真相） | None |
