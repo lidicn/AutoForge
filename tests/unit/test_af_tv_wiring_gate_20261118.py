@@ -563,10 +563,14 @@ def test_announce_timeout_is_directly_callable_and_counted():
 
 
 def test_tool_surface_did_not_drift():
-    """39 不漂：本批只接适配器，⛔ 新增 AF 对外工具。"""
+    """工具面不漂：本批只接适配器，⛔ 新增 AF 对外工具。
+
+    AF-834（2026-11-24）补了一枚只读历史查询工具 ⇒ 计数由 39 抬到 40；
+    本批（tv 接线）零新增、零改名，这一条仍然是它的「不动别人的面」哨兵。
+    """
     from autoforge.af_mcp import TOOLS
 
-    assert len(TOOLS) == 39
+    assert len(TOOLS) == 40
 
 
 def test_ir_kind_vocabulary_unchanged():

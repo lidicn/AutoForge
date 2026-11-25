@@ -59,8 +59,15 @@ class ClarifyReport:
         return not self.blocking()          # 终止判据 T1
 
     def to_hint(self) -> dict:
-        """供 af_draft 回灌 `_clarify_hint`（与 `_unresolved_hint` 同族）。"""
-        return {"code": "E_CLARIFY_NEEDED", "next_action": "af_clarify",
+        """供 af_draft 回灌 `_clarify_hint`（与 `_unresolved_hint` 同族）。
+
+        卡面附带件（AF-834）：这里原来写 `next_action: "af_clarify"`，而 MCP 工具面
+        **没有**这枚工具——agent 照 hint 去找会撞死路。指引必须指向真实可用的下一步：
+        补齐 `slots` 里列出的槽位后**重新调用 `af_draft`**（那是唯一能让这些槽位生效的入口）。
+        `judged_by`＝`test_af834_history_and_hint_gate_20261124.py` 的 next_action 工具面闸。
+        """
+        return {"code": "E_CLARIFY_NEEDED", "next_action": "af_draft",
+                "hint": "补齐 slots 列出的槽位后重新调用 af_draft（工具面没有独立的澄清工具）",
                 "slots": [s.slot_id for s in self.blocking()]}
 
 

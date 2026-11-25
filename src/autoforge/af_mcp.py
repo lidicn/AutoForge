@@ -669,6 +669,22 @@ def _t_get_entity_state(store: GraphStore, args: dict[str, Any],
                              caller=str((current or {}).get("subject") or ""))
 
 
+def _t_get_entity_history(store: GraphStore, args: dict[str, Any],
+                          current: dict[str, Any] | None = None) -> dict[str, Any]:
+    """AF-834：按时间窗查状态历史／开启时长（HA recorder 只读，同样留痕 QUERY_READ）。"""
+    return svc.entity_history(
+        store,
+        entity_id=str(args.get("entity_id") or ""),
+        name=str(args.get("name") or ""),
+        area=str(args.get("area") or ""),
+        start=str(args.get("start") or ""),
+        end=str(args.get("end") or ""),
+        aggregate=str(args.get("aggregate") or "both"),
+        active_states=args.get("active_states"),
+        caller=str((current or {}).get("subject") or ""),
+    )
+
+
 def _t_draft(store: GraphStore, args: dict[str, Any]) -> dict[str, Any]:
     """意图 JSON → IR，返回 ref。
 
@@ -1108,6 +1124,9 @@ _TOOLS_WITH_CONTEXT = frozenset({
     _t_delete_graph, _t_list_graphs, _t_get_graph,_t_whoami, _t_save, _t_import, _t_enable, _t_deploy,
     _t_by_tag, _t_conf, _t_diff, _t_export, _t_quarantine, _t_set_tags, _t_live, _t_grant,
     _t_get_entity_state, _t_order, _t_list_entities, _t_scene,
+    # AF-834（2026-11-24）：历史查询与 `af_get_entity_state` 同族——读面免 grant 但要留痕，
+    # 主体必须递到服务层，否则 `record_query` 的 caller 落空、台账答不出"谁看过这段历史"。
+    _t_get_entity_history,
     # AF-808（2026-11-17）：af_apply 通道此前不在册 ⇒ 拿不到 current ⇒ 入队
     # submitted_by 落成工具名、AF-734 的自己撤回对自己永久 403（见 `_t_apply` docstring）。
     _t_apply})
@@ -1313,6 +1332,59 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
         },
         _t_get_entity_state,
         None,
+    ),
+    (
+        "af_get_entity_history",
+        "【AF-834】按**时间窗**查某实体的状态历史与累计开启时长（数据源＝HA recorder，只读）。"
+        "回答「这个设备昨晚/这段时间开了多久」这类问题——af_get_entity_state 只给当前态，答不了。"
+        "⛔ 不要拿设备自带的「每日开机时间／累计运行时长」传感器充当窗口时长（那是累计口径、单位不一定一致）。"
+        "时间窗口径写死：**左闭右开 [start, end)**；带时区偏移按原值，**不带偏移按家庭墙钟**解释并回执标注；"
+        "只给日期按当日 00:00；跨度上限 31 天。"
+        "读数：durations_by_state（每个状态各占多少秒，最硬的一份）＋duration.active_seconds"
+        "（默认口径＝状态 ∉ 关/不可用/未知，可用 active_states 显式指定；口径随回执带出）＋"
+        "coverage（窗口两端是否被数据覆盖，⛔ 缺数据不报成完整）。"
+        "fail-closed：实体不存在／名字歧义／窗口非法／窗口内无数据／recorder 不可用 都返回 "
+        "ok=false ＋ error.code=E_HISTORY_* ＋ fix，**不返回近似值、不静默给 0**。"
+        "参数：entity_id（推荐，先 af_resolve_entity 取）或 name（中文名）＋ start/end（ISO 8601 必填）"
+        "＋ aggregate（states/duration/both，默认 both）＋ active_states（可选，什么状态算「开」）"
+        "＋ area（name 解析时的房间提示）。",
+        {
+            "type": "object",
+            "properties": {
+                "entity_id": {
+                    "type": "string",
+                    "description": "真实 entity_id，如 climate.bedroom。与 name 二选一（entity_id 优先）",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "中文设备名（如「卧室空调」），走 af_resolve_entity 同一套解析；歧义会报错并给候选",
+                },
+                "area": {"type": "string", "description": "可选：name 解析的房间提示（中文）"},
+                "start": {
+                    "type": "string",
+                    "description": "窗口起点，ISO 8601，如 2026-11-23T20:00:00+08:00（只给日期＝当日 00:00）",
+                },
+                "end": {
+                    "type": "string",
+                    "description": "窗口终点（不含），ISO 8601，如 2026-11-24T07:00:00+08:00",
+                },
+                "aggregate": {
+                    "type": "string",
+                    "enum": ["states", "duration", "both"],
+                    "description": "聚合口径：states（状态片段序列）／duration（时长）／both（默认）",
+                },
+                "active_states": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：哪些状态算「开启」（如 [\"cool\",\"heat\"]）。不传＝默认口径"
+                    "（非 off/closed/locked/idle 等、且非 unavailable/unknown）",
+                },
+            },
+            "required": ["start", "end"],
+            "anyOf": [{"required": ["entity_id"]}, {"required": ["name"]}],
+        },
+        _t_get_entity_history,
+        "read",
     ),
     (
         "af_catalog",

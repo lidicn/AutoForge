@@ -139,7 +139,12 @@ def test_budgets_match_design():
 def test_hint_shape_and_blocking_only():
     rep = clarify_scan(_intent(when={"type": "state"}), FakeCatalog())
     hint = rep.to_hint()
-    assert hint["code"] == "E_CLARIFY_NEEDED" and hint["next_action"] == "af_clarify"
+    # AF-834 附带件：hint 原来指向 `af_clarify`——工具面没有这枚，agent 照它找会撞死路。
+    # 现在指向真实可走的下一步 `af_draft`（补齐 slots 后重新起草）；
+    # 全仓 `next_action` 一律必须指向真实工具，由 `test_af834_history_and_hint_gate_20261124`
+    # 的源码扫描腿兜底。
+    assert hint["code"] == "E_CLARIFY_NEEDED" and hint["next_action"] == "af_draft"
+    assert hint["hint"], "指引必须带一句能照做的话，⛔ 只给工具名"
     assert set(hint["slots"]) <= {s.slot_id for s in rep.blocking()}
 
 

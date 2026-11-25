@@ -603,11 +603,15 @@ def test_c_transport_failure_keeps_its_adm_code(monkeypatch):
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# D. 不漂断言：AF 对外 MCP 工具面 39
+# D. 不漂断言：AF 对外 MCP 工具面（本批 39；AF-834 补只读历史工具后 40）
 # ══════════════════════════════════════════════════════════════════════════
 def test_d_af_outbound_tool_face_is_still_39():
-    """契约 §四 第 7 行：门面客户端是**出向**，AF 对外工具面不动（批一批二各自断言）。"""
-    assert len(af_mcp.TOOLS) == 39
+    """契约 §四 第 7 行：门面客户端是**出向**，AF 对外工具面不动（批一批二各自断言）。
+
+    计数由 39 抬到 40 是 AF-834（2026-11-24）新增一枚只读历史查询工具所改，
+    **本批（MA 联动）零新增**；`MA_ACTIONS` 的出向面断言照旧。
+    """
+    assert len(af_mcp.TOOLS) == 40
     names = {row[0] for row in af_mcp.TOOLS}
     for facade in ("get_automation_context", "get_automation_opportunities", "get_member_habits"):
         assert facade not in names, f"{facade} 是 AF 出向调用，⛔ 不许进 AF 的对外工具面"
