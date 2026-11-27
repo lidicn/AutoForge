@@ -1,37 +1,53 @@
 ---
 name: autoforge
-description: AutoForge 智能家居自动化技能。把用户的自然语言家居场景变成经编译、校验、仿真三道闸验证过的自动化。
-version: 1.0.0
+description: AutoForge 编写手册（v1.30.20）。用 AF 的 MCP 工具面编写并执行四类工件——自动化、任务、指令、场景；含实体解析、执行授权、工具速查与能力边界。
+version: 1.1.0
 ---
 
-# /autoforge —— 智能家居自动化技能
+# /autoforge —— AutoForge 编写手册
 
-你只有一个任务：**把用户的家居场景变成经三道闸验证、能自证跑通的自动化**。
+你只有一个任务：**把用户的家居场景变成经三道闸验证、能自证跑通的工件**。
+
+AF 的核心是 **Agent 写 IR**：你只负责把用户的自然语言意图表达成 AF 能编译的形状，
+AF 服务端负责解析实体、编译、校验、仿真、下发。你**不需要、也不应该**去读 AF 源码。
+
+## 四类工件，先分清用哪个
+
+| 用户要什么 | 用哪个 | 工具 |
+|---|---|---|
+| 长期挂、条件触发、反复执行 | **自动化** | `af_draft` → `af_apply` |
+| 到点一次性跑完、跑完即止 | **任务** | `af_order`（create） |
+| 一句话触发一批预设设备动作 | **场景** | `af_scene`（save / run） |
+| 立刻对真机下发一条动作 | **指令** | `af_live_run` |
+
+口诀：**长期挂＝自动化；一次跑完＝任务；一句话批量＝场景；立刻真机＝指令。**
 
 ## 铁律
 
 1. **实体必须真实**：所有 `entity_id` 只能来自 `af_resolve_entity` 的返回，绝不靠记忆拼。
+   用户说的房间名/设备名直接采用（如「主卧」≠「卧室」），不要按 area_id 或近义词推断替代。
 2. **零信任**：你只做「发现 + 提案」。不部署审批（人在 WebUI 做）、不直连 HA。
 3. **聊天框优先**：轻量歧义（开哪盏灯、什么亮度）直接在聊天框问，不要调工具。
+4. **真机执行须授权**：`af_live_run` / `af_scene run` 是真机下发，未经用户明确同意不得调用。
 
 ## 标准流程（照做即可）
 
 ```
 用户说自然语言
     ↓
-1. af_resolve_entity(name="设备名", area="房间") → 拿真实 entity_id
+0. af_resolve_entity(name="设备名", area="房间") → 拿真实 entity_id
     ↓
-2. 生成 IR —— 两条路任选（见下「两条起草路」）
+1. 生成 IR —— 两条路任选（见下「两条起草路」）
    路 A：af_draft(intent=<意图 JSON>) → 返回 ref（推荐，条件表达力强）
    路 B：af_compile_spec(text=<AF-Spec 文本>) → 返回 ir
     ↓
-3. af_apply(ref=<ref>, stage="dry_run")  ← 路 A 走这个：一次跑完 校验→仿真，不入队
+2. af_apply(ref=<ref>, stage="dry_run")  ← 路 A 走这个：一次跑完 校验→仿真，不入队
    或  af_build(ir=<IR>) + af_simulate(ir=<IR>, seed, events)  ← 路 B 走这两个
     ↓
-4. af_apply(ref=<ref>, stage="save")  ← 路 A 入待批队列
+3. af_apply(ref=<ref>, stage="save")  ← 路 A 入待批队列
    或  af_save(ir=<IR>)                ← 路 B 入待批队列
     ↓
-5. 人在 WebUI 批准 → 自动生效并起 watch（金丝雀/预演由图内 canary 字段控制）
+4. 人在 WebUI 批准 → 自动生效并起 watch（金丝雀/预演由图内 canary 字段控制）
 ```
 
 ## 两条起草路怎么选
@@ -192,54 +208,111 @@ ha.switch.turn_on / ha.switch.turn_off
 | timeout | ask 超时 |
 | cancel | ask 取消 |
 
-## 完整示例
+## 二、任务（一次性，到点跑完）
 
-### 示例1：人来开灯
+`af_order` 是**一次性任务单**：到点按序执行、完成即销、留痕进审计。
+**没有 every/repeat/cron**——要重复请写自动化。
 
-```
-automation study_motion
-name "书房人来开灯"
-mode restart
+### create
 
-on t1 {"type": "state", "entity_id": "binary_sensor.motion", "to": "on"} name "检测到人"
-do d1 ha.light.turn_on {"entity_id": "light.study"} result r1 name "开灯"
-pass p1 name "结束"
-
-edge t1 -> d1 then
-edge d1 -> p1 then
-```
-
-### 示例2：定时询问关灯
-
-```
-automation night_off
-name "晚上10点提醒关灯"
-
-on t1 {"type": "time", "at": "22:00:00"} name "晚上10点"
-ask a1 "要关显示器挂灯吗？" room "书房" timeout "30s" name "询问"
-do d1 ha.light.turn_off {"entity_id": "light.desk_lamp"} result r1 name "关灯"
-pass p1 name "结束"
-
-edge t1 -> a1 then
-edge a1 -> d1 yes
-edge a1 -> p1 timeout
-edge a1 -> p1 cancel
-edge d1 -> p1 then
+```json
+{
+  "action": "create",
+  "steps": [
+    {"adapter": "ha", "action": "动作名", "params": {}}
+  ],
+  "grant_id": "g-xxxxxxxxxxxx",
+  "at": 1735000000,
+  "output": {"channels": ["tts"], "room": "书房", "text": "查询结果", "kind": "query"}
+}
 ```
 
-### 示例3：日落开客厅灯
+- `steps`：有序动作序列，每步 `{adapter, action, params}`；步内可带 `requires_confirm` / `canary`
+- `grant_id`：**必填**，任务逐动作过它放行（用 `af_grant action=issue` 先签发）
+- `at`（epoch 秒）或 `delay_s`（相对延时）**二选一**
+- `output`：`{channels:[tts|bark|mimo], room, text, kind:control|query}`
+  - **查询型（kind="query"）必须至少一条已接线通道**——当前只有 `tts` 是 wired；
+    `mimo` 只是读面、`bark` 未接线，都不算投递，只挂它们的查询型任务会被拒（哑任务）
+- `agent`：执行主体（缺省取当前令牌主体）
 
+### 其它动作
+
+- `list`：活动池
+- `cancel`：`order_id` + `reason`
+- `receipts`：终态留痕（含已销单），`limit` 缺省 20、上限 100
+
+## 三、场景（一句话触发一批设备动作）
+
+`af_scene` 操作的是 **SceneDef**（预设批量设备动作清单）：一句话触发 → 按序执行 → 跑完即止。
+⛔ 它**不是**自动化组的开/关编排（那是另一套 `af_scene` 语义，本手册不涉及）。
+
+### SceneDef IR 形状
+
+```json
+{
+  "kind": "scene_def",
+  "scene_id": "scene_home_001",
+  "name": "回家模式",
+  "aliases": ["到家了", "我回来了"],
+  "version": 1,
+  "owner": "owner",
+  "condition": null,
+  "steps": [
+    {
+      "step_id": "s0",
+      "adapter": "ha",
+      "action": "light.turn_on",
+      "target": "light.living_room",
+      "params": {"brightness_pct": 60},
+      "on_error": "abort",
+      "delay_ms_after": 0
+    }
+  ],
+  "created_via": "ask"
+}
 ```
-automation sunset_light
-name "日落开客厅灯"
 
-on t1 {"type": "sun", "event": "sunset", "offset": "-PT30M"} name "日落前30分钟"
-do d1 ha.light.turn_on {"entity_id": "light.living_room"} result r1 name "开客厅灯"
-pass p1 name "结束"
+- `scene_id` 唯一，构造期查重；`name` 非空；`steps` 非空；`step_id` 场景内唯一
+- `on_error` ∈ `abort`（默认，停后续步）/ `continue`
+- `condition`：可选前置断言，`null` ＝ 无条件
+- 每步风险档位**不落 IR**，执行期现算；每步独立过 grant
 
-edge t1 -> d1 then
-edge d1 -> p1 then
+### 动作
+
+- `save`：`scene`（SceneDef 全文，必填）＋ `replace`（改已存在的定义要显式 `true`，⛔ 静默覆盖）
+- `list` / `get` / `delete`（delete 是移入删除区，非物理删）
+- `run`：`scene_id` 或 `phrase`（一句话主词/别名精确匹配）＋ `grant_id`（必填）＋ `agent`
+  - **run 需 live 权限**，且生产 serve 持单写者租约时会 503（READONLY_DEGRADED）——真机下发走 HTTP 面
+
+## 四、指令（立刻真机下发）
+
+`af_live_run` 是**真机下发**，过**四重闸**：服务端开关＋令牌、confirm、白名单、授权码。
+
+```json
+{
+  "ir": { "…IR…" },
+  "live_allow": ["switch.xxx", "light.yyy"],
+  "confirm": true,
+  "auth_code": "123456"
+}
 ```
+
+- `ir`：必填；`live_allow`：可写白名单，必填；`confirm`：**必须显式 true**
+- 授权二选一：`auth_code`（授权码，缺码即拒）**或** `grant_id`（执行授权，与 auth_code 互斥）
+  - 日常执行只带 `grant_id`（长期码换来的授权签发时已计次）
+  - `grant_confirm`：越界时回执给的单次放行票
+- `undo`：`true` 记录动作前快照并返回 `undo_deploy_id`，供事后撤销
+- **需 live 权限**；生产 serve 持单写者租约时必然 503（READONLY_DEGRADED，是设计不是故障）——真机下发走 HTTP 面
+
+## 执行授权（af_grant）
+
+`af_grant` 是对话操控面的授权地基：**码管部署、grant 管执行**。
+
+- `issue`：`agent`（必填）＋ `rooms`（区域名或 `"all"`）＋ `device_scope`（`{include,exclude}`）
+  ＋ `action_risk`（L0/L1/L2，缺省 L1；**L3 与 lock/valve/water_heater/alarm_control_panel 一律拒签**）
+  ＋ `ttl_days`（缺省 90）＋ `auth_code`（**只认长期码**；owner 令牌可免）
+- `list` / `revoke`（立即生效）/ `renew` / `receipts`
+- 越界不放行也不扩权：执行时回执给 ticket，用户确认后带 `grant_confirm` 重发一次
 
 ## 判读写权限：读 `write_gate`，不要读 `readonly`
 
@@ -263,15 +336,34 @@ edge d1 -> p1 then
 
 | 工具 | 用途 |
 |------|------|
-| af_resolve_entity | 设备名→真实 entity_id（写 spec 前必调） |
+| af_resolve_entity | 设备名→真实 entity_id（写之前必调） |
 | af_list_entities | 浏览全屋实体 |
-| af_get_entity_state | 看某实体**当前**状态 |
-| af_get_entity_history | 看某实体**某时间窗内**的状态历史／开了多久（HA recorder；窗口左闭右开） |
-| af_ma_query | 查 MA 侧只读动作结果（action＋params；写向不经此出口） |
-| af_compile_spec | AF-Spec 文本→IR |
-| af_build | 校验 IR |
-| af_simulate | 仿真回放验证 |
-| af_save | 保存到待批队列 |
+| af_get_entity_state | 读实体当前态（仅当前快照） |
+| af_get_entity_history | 读实体某时间窗的状态历史／开启时长（HA recorder 只读；窗口左闭右开、跨度上限 31 天、fail-closed 不返近似值） |
+| af_ma_query | 查 MA 侧只读动作结果（`action`＋`params`；白名单＝MA 读面 7 action，写向不经此出口） |
+| af_draft | 意图 JSON→IR，返回 ref（自动化黄金路径第 1 步） |
+| af_apply | ref→校验/仿真/入队（第 2 步） |
+| af_compile_spec | AF-Spec 文本→IR（路 B） |
+| af_build / af_simulate / af_save | 路 B 的校验/仿真/入队 |
+| af_order | 【任务】一次性任务单 create/list/cancel/receipts |
+| af_scene | 【场景】SceneDef save/list/get/delete/run |
+| af_live_run | 【指令】真机下发（四重闸） |
+| af_grant | 执行授权 issue/list/revoke/renew/receipts |
+| af_health | 健康自检（判能不能写只读 `write_gate`） |
+| af_test_submit / af_test_report / af_test_clear | 测试通道（与正式通道同口径，落隔离测试区） |
+| af_catalog / af_refresh_catalog | 设备目录 |
+| af_remember_entity | 沉淀实体别名 |
+| af_whoami | 自检当前 MCP 会话鉴权身份 |
+| af_guide | 返回起草指引全文 |
+
+## 能力边界（重要）
+
+- **历史/时长查询已入面（v1.30.19 起）**：`af_get_entity_history`（HA recorder 只读，窗口左闭右开、
+  跨度上限 31 天）可直接查「某设备某时间窗内开了多久」。MA 侧的用量汇总
+  （`get_device_usage_summary`，必填 room/entity_id）经 `af_ma_query` 出口可达，两者口径不同、按需选用。
+- **MA 写面不进工具面**：`af_ma_query` 只开放 MA 读面（7 枚读 action 白名单）；
+  MA 写向只经 IR `do`＋`adapter: ma`＋授权闸（`report_automation_outcome` 即此例）。
+- 播报与执行输出仍是 AF 自有面（`tts` wired）。
 
 ## 排错
 
@@ -283,3 +375,5 @@ edge d1 -> p1 then
 - **SpecError**：AF-Spec 语法错，检查 JSON 格式和节点边是否完整
 - **ENTITY_NOT_FOUND**：entity_id 不存在，用 af_resolve_entity 重新查
 - **DEVICE_ACL_DENIED**：高风险设备（锁/热水器）被拦截，不可绕过
+- **ORDER_NEEDS_OUTPUT**：查询型任务缺已接线通道（当前只有 `tts` 是 wired）
+- **READONLY_DEGRADED**：单写者租约被占，真机下发走 HTTP 面

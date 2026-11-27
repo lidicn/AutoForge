@@ -42,14 +42,14 @@
 
 > 本节是**未来执行的总规划**，随现势滚动更新（⛔ 完成后补记式流水）。分工：项目级规划看本节；版本号现势/发布线细则见 `docs/roadmap/版本路线图.md`（快照，冲突以本节为准）。
 
-### 一、现势基线（2026-11-21 18:1x 现读）
+### 一、现势基线（2026-11-27 10:1x 现读）
 
 | 项 | 读数 |
 |---|---|
-| **发布线/现网** | **v1.30.17**＝origin/master `b0f8038`＝tag `v1.30.17`（CI run 44891710630 六作业全绿）；NAS health=`1.30.17`、`store_ok=true`、watch 三 sha `249fce97` 同值零漂移、linkage online、**容器内 `AUTOFORGE_TV_MCP_URL` 已注入且 MCP `initialize` 通（tvpilot-mcp 1.1.0）**；回滚锚 v1.30.16＝`a84f191`（镜像 prev=`89fa0023`） |
-| **近四版已上线能力** | v1.30.14 墨鉴批①九件（AF-815/816/817/819/820/821/822/823/828）／v1.30.15 AF×MA 批一（读）＋批二（写）待命件（DCD 20261117 七问全甲）／v1.30.16 AF-830 `ma.py` 握手空体守卫／v1.30.17 生产 TV 适配器首次接线（墨鉴 N-19 闭合）＋AF-832 判据射程修复 |
+| **发布线/现网** | **v1.30.20**＝origin/master `a05442f`＝tag `v1.30.20`（CI run 45923615289 六作业全绿）；NAS health=`1.30.20`、`store_ok=true`、watch 三 sha `249fce97` 同值零漂移、linkage online；镜像 latest=`38f0a419`≠prev=`56d16dde`；回滚锚 v1.30.19＝`36014bd` |
+| **近四版已上线能力** | v1.30.17 生产 TV 适配器首次接线（墨鉴 N-19 闭合）／v1.30.18 AF-833 真机下发面非 HA 适配器空转假绿修复（**【任务】电视链路真机可用**）／v1.30.19 AF-834 `af_get_entity_history`（按时间窗查设备历史/开启时长）＋MCP接入指南 40 枚／v1.30.20 **AF×MA 工具面出口批0**：`af_ma_query` 只读出口（7 枚读 action 白名单）＋工具面 41 枚＋四枚「工具面不漂」哨兵抬计数 |
 | **台账未修（在案）** | 布尔归一/卫生批：AF-802 扩＋807（57 例）＋809＋810＋811＋812＋814；墨鉴批②：818/824/825/826/827/829；**AF-831**（冷却闸盲区，PM 立号待派 AF-Core）；墨鉴 P2/P3 批三 |
-| **全量验收闸** | GitHub Actions 六作业（pytest/quality-gates/layering/adm-linkage/ui 两面）；本地只跑窄面；⛔ CI 红不 tag |
+| **全量验收闸** | GitHub Actions 六作业（pytest/quality-gates/layering/adm-linkage/ui 两面）；本地只跑窄面；⛔ CI 红不 tag；**⚠️ gates.sh 绿≠pytest 全量绿**（AF-832/AF-833 均 CI 首跑才抓到，改 Runtime 装配／compose 键／判据射程须本地先跑相关 pytest 件） |
 
 ### 二、方向 A · 电视联动（v1.31 收口线）
 
@@ -88,9 +88,22 @@
 |---|---|---|---|
 | **v1.30.16（补丁）** | AF-830：`ma.py` 握手空体守卫（`notifications/initialized` 202 空体被当 JSON 解，tv.py:681-685 同款先例）＋双向测试 | ma.py 窄面＋MA 适配器测试全绿 | **✅ 已上线（11-21 01:0x）** |
 | **v1.30.17（补丁）** | 生产 TV 适配器接线（墨鉴 N-19）：`docker/docker-compose.api.yml` 透传 `AUTOFORGE_TV_MCP_URL`＋宿主 `docker/.env` 填端点；同批修 AF-832（compose↔代码同源判据射程缩到顶层致假红，改 `rglob`＋钉射程断言） | CI 六绿；容器内 MCP `initialize` 通；三读数全绿 | **✅ 已上线（11-21 18:15）** |
+| **v1.30.18（补丁）** | AF-833：真机下发面非 HA 适配器空转假绿——`live_run` 装配改 `build_runtime(..., dry_run=False)`（TV／MA／收件箱不再留在仿真档）；判据 D1 行为腿＋D2 源码钉＋D3 缺省不动 | 相关面 399 passed；CI 六绿；**【任务】开 IPTV 播 CCTV1 真机验收通过**（前台 IPTV、`playing=true`、频道中央一台·台号 21） | **✅ 已上线（11-22 01:07）** |
 | **v1.32.1 先行（L1/L2）** | ①预测到家·提前准备（真实成员名调 `get_behavior_prediction`，命中后开空调/灯）②规则候选驱动起草（先查 29 条候选＋召回审计）③数据质量准入闸（`get_data_coverage/quality` 不足只出草案）④温度曲线（数据源已验证，前置＝设温 7 天零失败）⑤每日 7:10 早报听声腿（cron→ma_query→inbox_speak→TTS） | 每条：IR＋判据＋真机听声/回执；MA 侧 5 分钟窗读数 | 即日可动（不依赖三方会） |
 | **v1.32.2 C 域补件** | C1 river 依赖/评分半边＋C2 `person="all"` 参数语义＋C3 空转三分（window_empty/no_rule_match/insufficient_events）＋C4 习惯数据管道 | 与墨鉴批②（818/824/825/826/827/829）＋卫生批（802/807/809/810/811/812/814）合并跑门，CI 全绿 | MA 侧排期同批；依赖三方会结论 |
 | **v1.32.3 治理** | 三方会（AF×MA×链主，出资人定时间）→ MiMo 产稿 → DCD 治理题（无感 vs 审批边界、归因与回滚、可见性） | DCD 裁定书＋落地卡 | 三方会日期＝出货人输入 |
+| **v1.30.15 批一/批二（已上线）** | AF×MA **门面**批一（读）三枚＋批二（写）一枚入线：`ma.py` 从 4 action 扩到 **8**（`get_automation_context`／`get_automation_opportunities`／`get_member_habits`／`report_automation_outcome`）＋新鲜度闸（`MA_READ_STALE`）、数据不足事实降级（`MA_DATA_INSUFFICIENT`）、分发级前缀判定（`MA_TOOL_UNREGISTERED`／`MA_WRITE_SCOPE_DENIED`） | DCD 20261117 七问全甲；批二只落码、写向联调另排 | **✅ 已上线（11-20 20:5x，MA env 同批配好）** |
+| **v1.32.1 先行 · 工具面出口（2026-11-27 立卡）** | **补齐「出口」这一格**：ma 适配器一直只活在 IR `do`+`adapter: ma` 面，**从未暴露成 MCP 工具**，黑盒 agent 表达不了任何 MA 取数。新增只读工具 **`af_ma_query`**（`action`＋`params`），白名单＝`MA_ACTIONS` 减去 `WRITE_ACTIONS`（7 枚读 action），写向不进工具面；**不新增 action**（`run_analysis_template` 已可表达「今日 Xbox 时长」＝`xbox_daily_usage` 模板） | 黑盒用 `af_ma_query(action="run_analysis_template", params={template_id:"xbox_daily_usage",days:1})` 拿到结构化读数；写向／未知 action／参数越界三枚负控被拒；40→41 枚、既有面不漂 | 派 AF-Core，独立分支，交卷后 PM 复核→发版 |
+
+**对接 MA 90+ 工具的总原则（2026-11-27 定，⛔ 后续扩面照此，不重造）**：
+
+> **AF 走「门面（facade）」，不平铺 MA 原始工具。** MA 的 92→96 枚原始工具菜单膨胀、同名族口径互相矛盾（MA 自己的《MCP 使用体验与架构建议》已点名「工具数超 50 后选择准确率明显下滑」「设备用量三枚做同一件事、口径互斥」）。AF 的消费语义是「自动化要什么读数」，不是「MA 有哪些工具」⇒ 由 MA 侧建**自动化门面**（`get_automation_context`／`get_automation_opportunities`／`get_member_habits` 即已落成的样板），AF 的 ma 适配器把每枚门面对应成**一个 action**，靠 `MA_ACTIONS` 白名单收敛。
+>
+> - **读面**：既有门面 + 原 4 枚经 `af_ma_query` 出口可达；新门面由 MA 建、AF 只往 `MA_ACTIONS` 填行。
+> - **写面**：**不进 MCP 工具面**，只经 IR `do`+`adapter: ma` + 授权闸（`report_automation_outcome` 即此例，批二待命件）。
+> - **不接**：MA 的治理运维面（`report_bug`／`agent_memory_health`／`sweep_promote_candidates`／采集运维／令牌与配置管理）——⛔ 不是 AF 的射程，也不进 `MA_ACTIONS`。
+> - **扩面节奏**：新增门面＝MA 侧建 → AF 填 `MA_ACTIONS` 白名单 → 经 `af_ma_query` 自动可达，**无需再动工具面**。
+> - **不回退的边界**：⛔ 不为「少一枚工具」给 `af_get_entity_history` 加 `source` 标识——HA recorder 与 MA 两源数据形状不同、口径不同源，混在一枚工具里会把 fail-closed 与错误码映射翻倍，且表达不了模板类动作。
 
 ### 四、排队与条件触发（不占版本号）
 
@@ -1427,5 +1440,6 @@ graph LR
 | v1.30.15 | aa2864a | 11-20 | AF×MA 批一（读）＋批二（写）待命件入线（DCD 20261117 七问全甲） |
 | v1.30.16 | a84f191 | 11-21 | AF-830 `ma.py` 握手空体守卫（通知帧 202 空体不再判形状塌） |
 | v1.30.17 | b0f8038 | 11-21 | 生产 TV 适配器首次接线（墨鉴 N-19，`AUTOFORGE_TV_MCP_URL` 透传）＋AF-832 判据射程修复 |
+| v1.30.18 | af5ee3a | 11-22 | AF-833 真机下发面非 HA 适配器空转假绿修复（`live_run` 装配 `dry_run=False`）——【任务】电视链路真机可用 |
 
 > **下一版本路线**：v1.31（方向 A · 电视联动收口，按外部前置触发）→ v1.32（方向 B · MA 深度联动 · 高阶自动化）；AF-831（冷却闸盲区）与墨鉴批②随下一批补丁夹带。总规划见本文件「**当前规划与开发计划（2026-11-20 起）**」节。
