@@ -253,7 +253,7 @@ def test_missing_baseline_reports_a_start_gap_instead_of_guessing():
 
 _BASELINE_TOOLS = {
     # AF-834 之前的 39 枚（现读自基线 af5ee3a 的 `af_mcp.TOOLS`，逐枚抄录——这张表就是
-    # 「既有工具面不漂」的 pin：本卡只许 +1，任何改名/少一枚都该红）。
+    # 「既有工具面不漂」的 pin：本卡只许 +1、批0 再 +1（现读 41），任何改名/少一枚都该红）。
     "af_draft", "af_apply", "af_test_submit", "af_test_report", "af_test_clear", "af_health",
     "af_request_pair", "af_pair", "af_refresh_catalog", "af_resolve_entity", "af_remember_entity",
     "af_list_entities", "af_get_entity_state", "af_catalog", "af_build", "af_compile_spec",
@@ -281,12 +281,16 @@ def test_history_tool_exists_on_the_face_with_read_scope():
 
 
 def test_existing_tool_face_did_not_drift_only_one_added():
-    """既有工具面不漂：集合只多出这一枚，别的名字一个不多一个不少。"""
+    """既有工具面不漂：别的名字一个不多一个不少，只多出本卡＋批0 的两枚。
+
+    历史保持：AF-834（2026-11-24）39→40（+`_TOOL`）；批0（2026-11-27）40→41
+    （+`af_ma_query`）。本卡自身只加一枚，批0 又合法加一枚，计数抬到真实读数。
+    """
     names = {tool[0] for tool in af_mcp.TOOLS}
     baseline = {name for name in _BASELINE_TOOLS if name != "af_query_history_unused"}
-    assert names - baseline == {_TOOL}, sorted(names - baseline)
+    assert names - baseline == {_TOOL, "af_ma_query"}, sorted(names - baseline)
     assert baseline - names == set(), sorted(baseline - names)
-    assert len(af_mcp.TOOLS) == len(baseline) + 1
+    assert len(af_mcp.TOOLS) == len(baseline) + 2
 
 
 def test_known_actions_untouched_by_this_card():

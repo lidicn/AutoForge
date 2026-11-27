@@ -278,9 +278,10 @@ def test_dry_run_records_the_report_without_network():
 def test_af_outbound_tool_face_is_still_39():
     """契约 §四 第 7 行：批二同样⛔ 不许漂 AF 对外工具面。
 
-    计数 39→40 是 AF-834（2026-11-24）新增只读历史工具所致；批二自身零新增，
+    计数 39→40 是 AF-834（2026-11-24）新增只读历史工具所致，40→41 是批0（2026-11-27）
+    新增只读工具 `af_ma_query`；批二自身零新增，
     `_WRITE` 仍不在对外面（出向调用不许进 AF 的工具面）。
     """
-    assert len(af_mcp.TOOLS) == 40
+    assert len(af_mcp.TOOLS) == 41
     assert _WRITE not in {row[0] for row in af_mcp.TOOLS}, "写向客户端是出向调用，⛔ 不进 AF 对外工具面"
     assert len(MA_ACTIONS) == 8
