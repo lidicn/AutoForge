@@ -47,6 +47,10 @@ from .af_auth import (
 )
 from .af_store import DEFAULT_STORE_ROOT, GraphStore, InvalidArchiveName
 from .af_telemetry import record_failure
+# AF×MA 工具面出口·批0（2026-11-27）：ma 适配器的只读动作暴露成 MCP 工具。
+# af_mcp 是 L2 服务入口、af_adapters 是 L0 内核底座 ⇒ 高层引低层，分层方向正确
+#（af_service 已有同向先例）。⛔ 不在这里复制适配器的任何判定逻辑。
+from .af_adapters.ma import MA_ACTIONS, WRITE_ACTIONS, MaAdapter
 
 __all__ = ["serve_mcp", "dispatch", "TOOLS", "PROTOCOL_VERSION"]
 
@@ -685,6 +689,59 @@ def _t_get_entity_history(store: GraphStore, args: dict[str, Any],
     )
 
 
+#: 批0 只读白名单＝`MA_ACTIONS` 减去 `WRITE_ACTIONS`（现读 7 枚）。**派生**自两枚真源，
+#: ⛔ 不手抄第二份字面量（单一真源纪律：手抄迟早分叉，且会被分层/单一真源检查判红）。
+_MA_READ_ACTIONS = frozenset(name for name in MA_ACTIONS if name not in WRITE_ACTIONS)
+
+
+def _t_ma_query(store: GraphStore, args: dict[str, Any],
+                current: dict[str, Any] | None = None) -> dict[str, Any]:
+    """【AF×MA 工具面出口·批0】把 ma 适配器的**只读**动作暴露成 MCP 工具。
+
+    ⛔ 这里不复制任何判定逻辑：形状判据（`_guard_shape`）、新鲜度闸（`MA_READ_STALE`）、
+    数据不足（`MA_DATA_INSUFFICIENT`）、业务错误码映射、分发级前缀判定
+    （`MA_TOOL_UNREGISTERED`／`MA_WRITE_SCOPE_DENIED`）全部在 `MaAdapter.call()` 里。
+    本函数只做三件事：**解包 → 白名单分流 → 委托**。
+
+    白名单＝`MA_ACTIONS` 减 `WRITE_ACTIONS`（现读 7 枚只读动作）。写向
+    （`report_automation_outcome`）**不进工具面**——它是写向，必须走 IR 的 `do` +
+    授权闸，⛔ 不在这里暴露成 agent 可直调的出口（出资人红线）。
+
+    返回形状与适配器 `CallResult` **同形**（`success`／`data`／`error`），⛔ 不新增
+    第二种结果形状；适配器的失败（端点未配、MA 未答上、形状塌）原样上抛，
+    ⛔ 不在这里改写成 `ok=False` 冒充成功。
+
+    `current` 登记在 `_TOOLS_WITH_CONTEXT` 里是为了让签名与主体传递面同形；ma 适配器
+    是纯只读委托（无归属面、无留痕面），主体不参与判定，⛔ 不另造第二份主体链
+    （裁定 20261011 §3 Q1 丙的单一真源纪律）。`store` 是工具签名统一占位，本函数不用。
+    """
+    action = str(args.get("action") or "").strip().lower()
+    if action in WRITE_ACTIONS:
+        raise svc.ServiceError(
+            f"af_ma_query 是**只读**工具面，写向 action {action!r} 不经此出口："
+            "写向走 IR 的 `do` + `adapter: ma` + `action: report_automation_outcome` ＋执行授权闸",
+            400,
+        )
+    if action not in MA_ACTIONS:
+        raise svc.ServiceError(
+            f"af_ma_query 不认的 action {action!r}（允许的只读动作：{sorted(_MA_READ_ACTIONS)}）",
+            400,
+        )
+    fields = args.get("params")
+    if fields is None:
+        fields = {}
+    if not isinstance(fields, dict):
+        raise svc.ServiceError("af_ma_query 的 params 必须是对象（该 action 的入参）", 400)
+    fields = dict(fields)
+    entity_id = str(args.get("entity_id") or "").strip()
+    if entity_id:
+        fields["entity_id"] = entity_id
+    # dry_run=False：这是 agent 直接调用的**真实取数**出口（判据 2 刚需），⛔ 不是
+    # dry_run 占位。端点/凭据由适配器自己从 env／secret 解析（缺省空串 ⇒ 适配器显式拒发）。
+    result = MaAdapter(dry_run=False).call(action, fields)
+    return {"success": result.success, "data": result.data, "error": result.error}
+
+
 def _t_draft(store: GraphStore, args: dict[str, Any]) -> dict[str, Any]:
     """意图 JSON → IR，返回 ref。
 
@@ -1129,7 +1186,10 @@ _TOOLS_WITH_CONTEXT = frozenset({
     _t_get_entity_history,
     # AF-808（2026-11-17）：af_apply 通道此前不在册 ⇒ 拿不到 current ⇒ 入队
     # submitted_by 落成工具名、AF-734 的自己撤回对自己永久 403（见 `_t_apply` docstring）。
-    _t_apply})
+    _t_apply,
+    # AF×MA 工具面出口·批0（2026-11-27）：登记在册让签名与主体传递面同形。ma 适配器是
+    # 纯只读委托（无归属面、无留痕面），主体不参与判定，⛔ 不另造第二份主体链。
+    _t_ma_query})
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -1384,6 +1444,40 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
             "anyOf": [{"required": ["entity_id"]}, {"required": ["name"]}],
         },
         _t_get_entity_history,
+        "read",
+    ),
+    (
+        "af_ma_query",
+        "【AF×MA 取数】向 memory-agent（MA）取**只读**读数：自动化上下文／自动化机会／成员习惯，"
+        "以及分析模板类取数（模板列表／导出洞察／按模板跑分析）。**只读**——写向"
+        "（报告自动化结果）不经此工具，走 IR 的 `do` + 授权闸。"
+        "参数：action(str 必填，只读动作逐字：route_question/list_analysis_templates/"
+        "export_insight/run_analysis_template/get_automation_context/"
+        "get_automation_opportunities/get_member_habits)、"
+        "params(object 可选，键名必须与该 action 的入参名单逐字一致，名单外的键拒收)、"
+        "entity_id(str 可选，把 entities[] 里那一枚实体的标量挑到 data.entity，不转给 MA)。"
+        "返回与适配器同形：{success, data, error}。",
+        {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "description": "只读动作名（逐字）：route_question / list_analysis_templates / "
+                                   "export_insight / run_analysis_template / get_automation_context / "
+                                   "get_automation_opportunities / get_member_habits",
+                },
+                "params": {
+                    "type": "object",
+                    "description": "该 action 的入参对象；键名必须与该 action 的入参名单逐字一致，名单外的键拒收",
+                },
+                "entity_id": {
+                    "type": "string",
+                    "description": "可选：把 entities[] 里那一枚实体的标量挑到 data.entity（AF 侧专用，不转给 MA）",
+                },
+            },
+            "required": ["action"],
+        },
+        _t_ma_query,
         "read",
     ),
     (
