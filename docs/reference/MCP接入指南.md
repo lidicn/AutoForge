@@ -93,6 +93,7 @@ Agent 配置文件里加一段 `mcpServers`：
 | `af_list_entities` | 全屋实体目录过滤浏览（读本地缓存，不触真实 HA） | None |
 | `af_get_entity_state` | 查某实体当前状态 | None |
 | `af_get_entity_history` | 按时间窗查某实体状态历史/累计开启时长（HA recorder 只读；窗口左闭右开 [start,end)，跨度上限 31 天；fail-closed 不返近似值） | read |
+| `af_ma_query` | 查 MA 动作结果（action＋params，只读出口；白名单＝MA_ACTIONS−WRITE_ACTIONS 7 枚，写向分流前拒） | read |
 | `af_catalog` | 设备目录摘要（按域统计＋区域，防数千实体撑爆上下文） | None |
 | `af_build` | 第一道闸：校验自动化 IR | None |
 | `af_compile_spec` | AF-Spec 文本语法编译成 IR（同一份真相） | None |

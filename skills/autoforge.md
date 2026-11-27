@@ -267,6 +267,7 @@ edge d1 -> p1 then
 | af_list_entities | 浏览全屋实体 |
 | af_get_entity_state | 看某实体**当前**状态 |
 | af_get_entity_history | 看某实体**某时间窗内**的状态历史／开了多久（HA recorder；窗口左闭右开） |
+| af_ma_query | 查 MA 侧只读动作结果（action＋params；写向不经此出口） |
 | af_compile_spec | AF-Spec 文本→IR |
 | af_build | 校验 IR |
 | af_simulate | 仿真回放验证 |
