@@ -47,6 +47,10 @@ export function grantScopeText (g: Grant): string {
   if (rooms.length) {
     parts.push('区域 ' + rooms.map((r) => (String(r) === 'all' ? '全屋' : String(r))).join('、'))
   }
+  // v1.30.20（DCD 20261128 执行面）：`adapters` 含 "ma"＝这张 grant 覆盖 MA 取数面。
+  // 只翻人话：⛔ 不判范围、不判权限（判定只在后端）；未知 adapters 值惰性忽略。
+  const adapters = Array.isArray(g.adapters) ? g.adapters.map((a) => String(a)) : []
+  if (adapters.includes('ma')) parts.push('MA 取数面')
   parts.push(`白名单 ${inc} 项`)
   if (exc) parts.push(`排除 ${exc} 项`)
   return parts.join(' · ')
