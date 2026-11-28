@@ -3664,6 +3664,7 @@ def grant_issue(
     auth_code: str = "",
     rooms: Sequence[str] | None = None,
     device_scope: Mapping[str, Any] | None = None,
+    adapters: Sequence[str] | None = None,
     action_risk: str = "L1",
     ttl_days: float | None = None,
     caller: str = "",
@@ -3685,6 +3686,7 @@ def grant_issue(
             issued_by=caller or tag,
             rooms=rooms or (),
             device_scope=device_scope,
+            adapters=adapters or (),
             action_risk=action_risk,
             ttl_days=ttl_days,
             issued_via=tag,
@@ -3697,6 +3699,7 @@ def grant_issue(
         store, "GRANT_ISSUED",
         grant_id=record["grant_id"], agent=record["agent"],
         rooms=list(record["rooms"]), device_scope=dict(record["device_scope"]),
+        adapters=list(record["adapters"]),
         action_risk=record["action_risk"], expires_at=_grant_iso(record["expires_at"]),
         authorized_by=tag, subject=str(caller or ""), issued_by=record["issued_by"],
     )

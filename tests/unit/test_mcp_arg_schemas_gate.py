@@ -155,9 +155,10 @@ def test_real_registry_is_green_with_measured_numbers():
     # v1.29.0 第三批：+`af_scene`（1 个工具，7 个参数 ⇒ 90→97）。
     # AF-834（2026-11-24）：+`af_get_entity_history`（1 个工具，7 个参数 ⇒ 97→104）。
     # AF×MA 工具面出口·批0（2026-11-27）：+`af_ma_query`（1 个工具，3 个参数 ⇒ 104→107）。
+    # grant `adapters` 维度（2026-11-28）：`af_grant` 的 issue 加 1 个参数 `adapters`（工具数不变）⇒ 107→108。
     # ⚠️ v1.29.0 发版时这枚 pin 漏更（CI 6c0f064 红：报 38/90/90 而现读 39/97/97）——
     # 与 v1.14.12 `af_guide`、v1.13.3 `af_deploy` 同一形状，**新增工具/参数必查这里**。
-    assert "41 个工具" in out and "声明参数 107 个" in out and "handler 消费 107 个" in out, out
+    assert "41 个工具" in out and "声明参数 108 个" in out and "handler 消费 108 个" in out, out
     assert REAL_REGISTRY.is_file()
 
 
