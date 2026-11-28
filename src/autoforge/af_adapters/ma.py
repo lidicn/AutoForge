@@ -75,8 +75,11 @@ __all__ = [
     "MA_ACTIONS",
     "MA_BUSINESS_ERRORS",
     "MA_BUSINESS_ERROR_TO_ADM",
+    "MA_CATALOG_ONLY_ACTIONS",
     "MA_ERR_CONTRACT_DRIFT",
     "MA_ERR_SCOPE_DENIED",
+    "MA_ROOM_PARAMS",
+    "MA_UNBOUNDED_ACTIONS",
     "MAX_RESPONSE_BYTES",
     "MaAdapter",
     "assess_freshness",
@@ -124,6 +127,19 @@ MA_ACTIONS: dict[str, tuple[str, ...]] = {
         "user_response", "context_ref", "evidence", "note",
     ),
 }
+
+#: MA 动作的"房间范围来源"——grant 的房间闸对 MA 怎么落（DCD 20261128 Q1/Q2）。
+#: 三集合必须覆盖且互斥 `MA_ACTIONS` 全部键（判据钉死，新增动作漏配即红）。
+MA_ROOM_PARAMS: dict[str, tuple[str, ...]] = {
+    "get_automation_context": ("room",),
+    "get_automation_opportunities": ("room",),
+    "get_member_habits": ("room", "entity"),
+}
+MA_UNBOUNDED_ACTIONS = frozenset({
+    "run_analysis_template", "route_question", "export_insight", "report_automation_outcome",
+})
+MA_CATALOG_ONLY_ACTIONS = frozenset({"list_analysis_templates"})
+
 #: 批二写向动作（与只读门面分开：它要吃"写失败不冒执行链"纪律与 staging 守卫）。
 WRITE_ACTIONS = frozenset({"report_automation_outcome"})
 #: 契约 2.3 的 `outcome` 枚举（逐字）。`asked`＝问了没答是**合法态**，⛔ 不许当缺字段。

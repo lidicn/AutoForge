@@ -47,6 +47,11 @@ from .af_adapters.base import (
     L3_DANGEROUS,
     classify_action,
 )
+from .af_adapters.ma import (
+    MA_CATALOG_ONLY_ACTIONS,
+    MA_ROOM_PARAMS,
+    MA_UNBOUNDED_ACTIONS,
+)
 from .af_atomic import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -113,6 +118,7 @@ GRANT_SCOPE_EMPTY = "GRANT_SCOPE_EMPTY"
 GRANT_SCOPE_SHAPE = "GRANT_SCOPE_SHAPE"
 GRANT_TTL_INVALID = "GRANT_TTL_INVALID"
 GRANT_DEVICE_EXCLUDED = "GRANT_DEVICE_EXCLUDED"
+GRANT_ADAPTER_EXCLUDED = "GRANT_ADAPTER_EXCLUDED"
 GRANT_RISK_EXCEEDS = "GRANT_RISK_EXCEEDS"
 GRANT_OUT_OF_SCOPE = "GRANT_OUT_OF_SCOPE"
 GRANT_CONFIRM_REQUIRED = "GRANT_CONFIRM_REQUIRED"
@@ -133,6 +139,7 @@ HARD_DENY_CODES = frozenset(
         GRANT_RISK_L3,
         GRANT_DOMAIN_BANNED,
         GRANT_DEVICE_EXCLUDED,
+        GRANT_ADAPTER_EXCLUDED,
         GRANT_STORE_CORRUPT,
         GRANT_STORE_VERSION_MISMATCH,
     }
@@ -298,6 +305,7 @@ class GrantStore:
         issued_by: str,
         rooms: Sequence[str] = (),
         device_scope: Mapping[str, Any] | None = None,
+        adapters: Sequence[str] = (),
         #: 缺省 **L1**（灯/开关/风扇）：与代理面三层缺省同语义——忘写的人拿到**更小**权限
         #: （v1.29.0 批 2 F2 顺手项；此前库层缺省是 L2_RISKY，与 `grant_issue` 的 L1 存在层差）。
         action_risk: str = L1_IDEMPOTENT,
@@ -305,7 +313,12 @@ class GrantStore:
         issued_via: str = "",
         now: float | None = None,
     ) -> dict[str, Any]:
-        """签一张 grant。⛔ `issued_by` 必填＝"范围必须由人给"的代码级护栏。"""
+        """签一张 grant。⛔ `issued_by` 必填＝"范围必须由人给"的代码级护栏。
+
+        `adapters` 是**执行面白名单**（不设值白名单）：`ma` 是首个有语义的值，
+        **含 `ma`＝这张 grant 覆盖 MA 取数面；缺省只覆盖 HA 执行面**。未知值惰性——
+        判定只认 `ma`（`check()` 里非 MA 域的动作不受影响）。
+        """
         with _GRANT_LOCK:
             agent_text = str(agent or "").strip()
             if not agent_text:
@@ -331,6 +344,12 @@ class GrantStore:
                     GRANT_RISK_INVALID, 400,
                 )
             room_list = [_norm_room(r) for r in (rooms or []) if str(r or "").strip()]
+            # `adapters` 归一：去空白、小写、去空、去重保序（读侧 `grant.get("adapters") or []` 兜旧记录）。
+            adapter_list: list[str] = []
+            for item in (adapters or []):
+                adapter_text = str(item or "").strip().lower()
+                if adapter_text and adapter_text not in adapter_list:
+                    adapter_list.append(adapter_text)
             scope = self._normalize_scope(device_scope)
             if not room_list and not scope["include"]:
                 raise GrantError(
@@ -352,6 +371,7 @@ class GrantStore:
                 "agent": agent_text,
                 "rooms": room_list,
                 "device_scope": scope,
+                "adapters": adapter_list,
                 "action_risk": risk,
                 "expires_at": stamp + days * 86400.0,
                 "revoke": {"revoked": False, "reason": "", "at": ""},
@@ -493,6 +513,16 @@ class GrantStore:
                 "code": GRANT_RISK_INVALID,
                 "detail": f"grant 记录的 action_risk 不在白名单：{granted!r}（fail-closed，AF-821）",
             })
+        # 范围面先算：MA 分支要在动作循环里就用 `rooms` 判房间越界（DCD 20261128 Q1/Q2）。
+        scope = self._normalize_scope(grant.get("device_scope"))
+        includes = set(scope["include"])
+        excludes = set(scope["exclude"])
+        rooms = {_norm_room(r) for r in (grant.get("rooms") or [])}
+        out_of_scope: list[str] = []
+        #: 这张 grant 覆盖的执行面：缺省只覆盖 HA 执行面，MA 取数面要显式含 `ma`。
+        ma_adapters = {str(x).strip().lower() for x in (grant.get("adapters") or []) if str(x or "").strip()}
+        ma_entities: set[str] = set()
+
         risk = L0_READONLY
         for adapter, action, params in actions:
             level = classify_action(adapter, action, params or {})
@@ -505,12 +535,47 @@ class GrantStore:
                 denied.append({"code": GRANT_DOMAIN_BANNED,
                                "detail": f"{action}：{domain} 域禁入 grant（门锁/燃气阀/热水器/安防面板）"})
 
-        scope = self._normalize_scope(grant.get("device_scope"))
-        includes = set(scope["include"])
-        excludes = set(scope["exclude"])
-        rooms = {_norm_room(r) for r in (grant.get("rooms") or [])}
-        out_of_scope: list[str] = []
-        for entity in sorted({str(t) for t in targets if str(t)}):
+            # MA 取数面（DCD 20261128）：用 `_domain_of` 判域（动作名可能带 `ma.` 前缀），
+            # ⛔ 不是只看 `adapter == "ma"`。MA 的房间范围复用 grant 的 `rooms`，不另写一套。
+            if _domain_of(adapter, action) != "ma":
+                continue
+            if "ma" not in ma_adapters:
+                denied.append({
+                    "code": GRANT_ADAPTER_EXCLUDED,
+                    "detail": f"{action}：这张 grant 不含 MA 取数面（adapters 无 ma）",
+                })
+                continue
+            name = str(action).split(".", 1)[1] if str(action).startswith("ma.") else str(action)
+            if name in MA_CATALOG_ONLY_ACTIONS:
+                continue
+            if name in MA_UNBOUNDED_ACTIONS:
+                # 无房间入参 ⇒ 按整屋口径：要 MA 面就得 grant 含 `all`（硬拒，确认票不能放行）。
+                if ALL_ROOMS not in rooms:
+                    denied.append({
+                        "code": GRANT_ADAPTER_EXCLUDED,
+                        "detail": f"{name}：无房间入参，按整屋口径需 grant 含 all",
+                    })
+                continue
+            room_keys = tuple(k for k in MA_ROOM_PARAMS.get(name, ()) if k == "room")
+            ent_keys = tuple(k for k in MA_ROOM_PARAMS.get(name, ()) if k == "entity")
+            has_room = any(str(params.get(k) or "").strip() for k in room_keys)
+            has_ent = any(str(params.get(k) or "").strip() for k in ent_keys)
+            for k in room_keys:
+                r = _norm_room(params.get(k))
+                if r and ALL_ROOMS not in rooms and r not in rooms:
+                    out_of_scope.append(r)
+            for k in ent_keys:
+                ent = str(params.get(k) or "").strip()
+                if ent:
+                    ma_entities.add(ent)
+            if not has_room and not has_ent and ALL_ROOMS not in rooms:
+                denied.append({
+                    "code": GRANT_ADAPTER_EXCLUDED,
+                    "detail": f"{name}：未给 room/entity，按整屋口径需 grant 含 all",
+                })
+
+        # 目标面：MA 的 `entity` 参数走**同一套** device_scope／room_of 校验（⛔ 另写一套）。
+        for entity in sorted({str(t) for t in targets if str(t)} | ma_entities):
             if entity in excludes:
                 denied.append({"code": GRANT_DEVICE_EXCLUDED, "detail": entity})
                 continue

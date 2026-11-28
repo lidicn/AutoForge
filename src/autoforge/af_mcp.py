@@ -1049,6 +1049,7 @@ def _t_grant(store: GraphStore, args: dict[str, Any],
             auth_code=str(args.get("auth_code") or ""),
             rooms=[str(x) for x in (args.get("rooms") or [])],
             device_scope=args.get("device_scope"),
+            adapters=[str(x) for x in (args.get("adapters") or [])],
             action_risk=str(args.get("action_risk") or "L1"),
             ttl_days=args.get("ttl_days"),
             caller=caller, caller_is_owner=owner,
@@ -1748,11 +1749,14 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
         "【执行授权·v1.29】对话操控面的授权地基（DCD 20261111 六问全甲）：码管部署、grant 管执行。"
         "参数：action(必填，issue/list/revoke/renew/receipts)。"
         "issue：agent(str 必填)＋rooms(list，区域名或 \"all\")＋device_scope(object {include,exclude})＋"
+        "adapters(list，如 [\"ma\"]；含 ma＝覆盖 MA 取数面，房间范围复用 rooms；缺省只覆盖 HA 执行面)＋"
         "action_risk(str，L0/L1/L2，缺省 L1；L3 与 lock/valve/water_heater/alarm_control_panel 一律拒签)＋"
         "ttl_days(number 缺省 90)＋auth_code(str，**只认长期码**；owner 令牌可免)；"
         "list：看自己名下（owner 全量）；revoke：grant_id＋auth_code（撤销立即生效）；"
         "renew：grant_id＋ttl_days；receipts：签发/撤销/执行/查询的同形留痕。"
-        "越界不放行也不扩权：执行时回执给 ticket，用户确认后带 grant_confirm 重发一次。",
+        "越界不放行也不扩权：执行时回执给 ticket，用户确认后带 grant_confirm 重发一次。"
+        "⛔ 老 grant（无 adapters 字段）对 MA 动作一律硬拒（GRANT_ADAPTER_EXCLUDED）；"
+        "要 MA 面请重签 adapters:[\"ma\"]。",
         {
             "type": "object",
             "properties": {
@@ -1763,6 +1767,12 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
                           "description": "可执行区域名（\"all\"＝全屋）；实体经设备归属校验"},
                 "device_scope": {"type": "object",
                                  "description": "设备白名单＋排除清单：{include: [...], exclude: [...]}"},
+                "adapters": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "额外执行面白名单；含 \"ma\"＝覆盖 MA 取数面（房间范围复用 rooms）。"
+                                   "缺省只覆盖 HA 执行面",
+                },
                 "action_risk": {"type": "string", "enum": ["L0", "L1", "L2"],
                                 "description": "动作档上限（缺省 L1）；L3 与四类高危域一律禁入"},
                 "ttl_days": {"type": "number", "description": "有效期天数（缺省 90，上限 730）"},
