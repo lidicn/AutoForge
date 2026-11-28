@@ -98,6 +98,13 @@ services:
       # 值由宿主 `docker/.env` 注入；**留空是真 no-op**：空串 ⇒ 适配器显式拒发并留痕，⛔ 不猜地址、
       # ⛔ 不静默 dry_run（tv.py 头部纪律）。端点非敏感（LAN 内无鉴权），真值不进本文件。
       - AUTOFORGE_TV_MCP_URL=${AUTOFORGE_TV_MCP_URL:-}
+      # ── MA（memory-agent）出向取数：af_ma_query 的 MaAdapter 读这两枚（ma.py:102-103）──
+      # 值从同目录 `.env` 注入（`.env` 被 .gitignore，绝不进版本库）；缺省空串 ⇒ 调用时显式拒发，⛔ 静默猜。
+      # ⚠️ 这两枚必须在**本文件**里声明：`host_update.sh` 部署走单 `-f docker/docker-compose.api.yml`，
+      # Compose 在显式 `-f` 时**不自动合并 override**——只靠宿主侧未跟踪的 override 文件顶，下次部署这两枚必丢，
+      # `af_ma_query` 又回「端点未配置」。键名逐字＝`ma.py` 的 `MA_ENDPOINT_ENV`／`MA_TOKEN_SECRET`，⛔ 别写成 `MA_MCP_TOKEN`。
+      - AUTOFORGE_MA_MCP_URL=${AUTOFORGE_MA_MCP_URL:-}
+      - AUTOFORGE_MA_MCP_TOKEN=${AUTOFORGE_MA_MCP_TOKEN:-}
       # ── conf 分级引擎（mimo #19）：NAS 面正式启用 ──
       # 字面量 1 = 发布开关烘进入库文件，确定性单源：不依赖宿主 .env（NAS .env 仍是旧键名、
       # 迁移是遗留任务）。关闭 = 走 revert commit + 自部署，不留宿主侧暗门。
