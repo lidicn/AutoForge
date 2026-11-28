@@ -74,6 +74,24 @@ test('grantScopeText：all＝全屋，白名单与排除分列', () => {
   )
 })
 
+// v1.30.20（DCD 20261128）：`adapters` 含 "ma"＝覆盖 MA 取数面；只翻人话，不判权限。
+test('grantScopeText：旧记录无 adapters ⇒ 文案与改前逐字同（⛔ 不冒一行空段）', () => {
+  assert.equal(
+    grantScopeText(grant({ rooms: ['zhu_wo_shi'], device_scope: { include: [] } })),
+    '区域 zhu_wo_shi · 白名单 0 项',
+  )
+})
+
+test('grantScopeText：adapters 含 ma ⇒ 范围里出现「MA 取数面」', () => {
+  const text = grantScopeText(grant({ rooms: ['zhu_wo_shi'], adapters: ['ma'] }))
+  assert.equal(text, '区域 zhu_wo_shi · MA 取数面 · 白名单 1 项')
+})
+
+test('grantScopeText：adapters 为空数组或未知值（tv）⇒ 不出现「MA 取数面」', () => {
+  assert.equal(grantScopeText(grant({ adapters: [] })), '区域 study · 白名单 1 项')
+  assert.ok(!grantScopeText(grant({ adapters: ['tv'] })).includes('MA 取数面'))
+})
+
 test('grantRiskLabel：已知枚举翻中文，未知原样显示（⛔ 不显示「未知」）', () => {
   assert.equal(grantRiskLabel('low'), '低风险')
   assert.equal(grantRiskLabel('L2'), 'L2 需确认')

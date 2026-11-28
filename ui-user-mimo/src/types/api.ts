@@ -136,6 +136,8 @@ export interface Grant {
   /** 区域列表；`all`＝全屋（后端语义，前端只渲染不在前端判范围） */
   rooms: string[]
   device_scope: GrantDeviceScope
+  /** 额外执行面白名单；含 "ma"＝覆盖 MA 取数面。后端缺省/旧记录可能无此字段。 */
+  adapters?: string[]
   /** 后端 `action_risk`（read/low/L2…，原样展示，⛔ 前端不重排风险表） */
   action_risk: string
   /** epoch **秒**（后端原样）；换算天/时刻在 logic 层做 */
