@@ -42,12 +42,12 @@
 
 > 本节是**未来执行的总规划**，随现势滚动更新（⛔ 完成后补记式流水）。分工：项目级规划看本节；版本号现势/发布线细则见 `docs/roadmap/版本路线图.md`（快照，冲突以本节为准）。
 
-### 一、现势基线（2026-11-27 10:1x 现读）
+### 一、现势基线（2026-11-28 17:3x 现读）
 
 | 项 | 读数 |
 |---|---|
-| **发布线/现网** | **v1.30.20**＝origin/master `a05442f`＝tag `v1.30.20`（CI run 45923615289 六作业全绿）；NAS health=`1.30.20`、`store_ok=true`、watch 三 sha `249fce97` 同值零漂移、linkage online；镜像 latest=`38f0a419`≠prev=`56d16dde`；回滚锚 v1.30.19＝`36014bd` |
-| **近四版已上线能力** | v1.30.17 生产 TV 适配器首次接线（墨鉴 N-19 闭合）／v1.30.18 AF-833 真机下发面非 HA 适配器空转假绿修复（**【任务】电视链路真机可用**）／v1.30.19 AF-834 `af_get_entity_history`（按时间窗查设备历史/开启时长）＋MCP接入指南 40 枚／v1.30.20 **AF×MA 工具面出口批0**：`af_ma_query` 只读出口（7 枚读 action 白名单）＋工具面 41 枚＋四枚「工具面不漂」哨兵抬计数 |
+| **发布线/现网** | **v1.30.21**＝origin/master `e482d2a`＝tag `v1.30.21`（CI 六作业全绿）；NAS health=`1.30.21`、`store_ok=true`、watch 三 sha `249fce97` 同值零漂移、linkage online；镜像 latest=`d9f4bb57`≠prev=`56d16dde`；回滚锚 v1.30.20＝`a05442f` |
+| **近四版已上线能力** | v1.30.18 AF-833 真机下发面非 HA 适配器空转假绿修复（**【任务】电视链路真机可用**）／v1.30.19 AF-834 `af_get_entity_history`（按时间窗查设备历史/开启时长）＋MCP接入指南 40 枚／v1.30.20 **AF×MA 工具面出口批0**：`af_ma_query` 只读出口（7 枚读 action 白名单）＋工具面 41 枚＋四枚「工具面不漂」哨兵抬计数／v1.30.21 **grant `adapters` 维度**（DCD 20261128：MA 取数面复用房间范围、老 grant 无 `adapters` 对 MA 硬拒）＋mimo 授权范围文案展示「MA 取数面」 |
 | **台账未修（在案）** | 布尔归一/卫生批：AF-802 扩＋807（57 例）＋809＋810＋811＋812＋814；墨鉴批②：818/824/825/826/827/829；**AF-831**（冷却闸盲区，PM 立号待派 AF-Core）；墨鉴 P2/P3 批三 |
 | **全量验收闸** | GitHub Actions 六作业（pytest/quality-gates/layering/adm-linkage/ui 两面）；本地只跑窄面；⛔ CI 红不 tag；**⚠️ gates.sh 绿≠pytest 全量绿**（AF-832/AF-833 均 CI 首跑才抓到，改 Runtime 装配／compose 键／判据射程须本地先跑相关 pytest 件） |
 
@@ -1441,5 +1441,8 @@ graph LR
 | v1.30.16 | a84f191 | 11-21 | AF-830 `ma.py` 握手空体守卫（通知帧 202 空体不再判形状塌） |
 | v1.30.17 | b0f8038 | 11-21 | 生产 TV 适配器首次接线（墨鉴 N-19，`AUTOFORGE_TV_MCP_URL` 透传）＋AF-832 判据射程修复 |
 | v1.30.18 | af5ee3a | 11-22 | AF-833 真机下发面非 HA 适配器空转假绿修复（`live_run` 装配 `dry_run=False`）——【任务】电视链路真机可用 |
+| v1.30.19 | 36014bd | 11-25 | AF-834：新增 MCP 只读工具 `af_get_entity_history`（按时间窗查设备历史/开启时长，HA recorder 只读）＋MCP接入指南 39→40＋af_clarify hint 修正 |
+| v1.30.20 | a05442f | 11-27 | **AF×MA 工具面出口批0**：新增 MCP 只读工具 `af_ma_query`（7 枚读 action 白名单、写向/未知/参数三负控分流前拒）＋工具面 40→41＋四枚「工具面不漂」哨兵抬计数至真实读数（CI 首跑红 4 failed→test-only 修复） |
+| v1.30.21 | e482d2a | 11-28 | **grant `adapters` 维度**（DCD 20261128 三问全甲）：MA 取数面复用 grant 的 `rooms`、老 grant 无 `adapters` 字段对 MA 动作硬拒 `GRANT_ADAPTER_EXCLUDED`、`MA_ROOM_PARAMS`/`MA_UNBOUNDED_ACTIONS`/`MA_CATALOG_ONLY_ACTIONS` 三集合单一真源（覆盖互斥 8/8）；mimo 授权范围文案展示「MA 取数面」（只翻人话不判权限） |
 
 > **下一版本路线**：v1.31（方向 A · 电视联动收口，按外部前置触发）→ v1.32（方向 B · MA 深度联动 · 高阶自动化）；AF-831（冷却闸盲区）与墨鉴批②随下一批补丁夹带。总规划见本文件「**当前规划与开发计划（2026-11-20 起）**」节。
