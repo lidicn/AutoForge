@@ -18,6 +18,11 @@ HA 对不存在服务一律回 400 ⇒ 三轮建单 LIVE_RUN_EXECUTED verdict=fa
    （校验器坏了不该把 HA 变成全拒；执行面如实报失败）。
 
 全部离线：注册表取数桩 `HATransport`（⛔ 不出网）、执行 transport 桩；真机出声腿归 PM 窗。
+
+样本注记（AF-837 同窗 CI 红修复）：臆造样本从 `notify.play_text` 换成 `notify.notify`
+（注册表桩里故意缺席）——AF-837 词表前移后 play_text 在**静态扫描层**就被拒
+（SERVICE_UNKNOWN），走不到本卡专测的**运行时**注册表校验；两层防线各测各的，
+不让静态层替运行时层「通过」。
 """
 
 from __future__ import annotations
@@ -40,6 +45,13 @@ REGISTRY = {
     "light": ["turn_off", "turn_on", "toggle"],
     "switch": ["turn_off", "turn_on", "toggle"],
 }
+#: AF-837 同窗样本：注册表桩里缺席 notify.notify（它是 HA 内置真面，真实 HA 有）——
+#: 专测运行时注册表校验层；静态层（词表有它）已由 AF-837 判据 T3b 覆盖。
+REGISTRY_NO_NOTIFY = {
+    "notify": ["mobile_app_iphone", "persistent_notification", "send_message"],
+    "light": ["turn_off", "turn_on", "toggle"],
+    "switch": ["turn_off", "turn_on", "toggle"],
+}
 HA_URL = "http://ha.test:8123"
 ROOMS = {"notify.x08a": "书房", "light.lamp": "主卧室"}
 
@@ -55,7 +67,7 @@ class _FakeRegistryTransport:
         pass
 
     def list_services(self, timeout: float = 5.0):
-        return json.loads(json.dumps(REGISTRY))
+        return json.loads(json.dumps(REGISTRY_NO_NOTIFY))
 
 
 class _RecordingTransport:
@@ -131,9 +143,12 @@ def _run_live(env, action, params, entity="notify.x08a"):
 # ── T1 复现单：notify.play_text 执行前被拒，报错含建议 ────────────────────
 def test_t1_fabricated_service_refused_before_dispatch(env):
     with pytest.raises(ServiceError) as ei:
-        _run_live(env, "notify.play_text", {"entity_id": "notify.x08a", "message": "hi"})
+        _run_live(env, "notify.notify", {"entity_id": "notify.x08a", "message": "hi"})
     msg = str(ei.value)
-    assert "服务不存在" in msg and "notify.play_text" in msg, msg
+    # 样本＝notify.notify（注册表桩里故意缺席）：AF-837 词表前移后 play_text 样本
+    # 会在静态扫描层先被拒（SERVICE_UNKNOWN），走不到本卡运行时校验 ⇒ 换注册表内
+    # 缺席的合法形状服务名，专测运行时这条防线。
+    assert "服务不存在" in msg and "notify.notify" in msg, msg
     assert "notify.send_message" in msg, msg
     # entity_id 数组形状建议在场（卡面点名）
     assert "entity_id" in msg and "数组" in msg
@@ -143,13 +158,13 @@ def test_t1_fabricated_service_refused_before_dispatch(env):
 # ── T2 拒派不消耗授权、不产生执行事件，审计留痕在案 ────────────────────────
 def test_t2_refusal_consumes_no_grant_and_leaves_no_execution_event(env):
     with pytest.raises(ServiceError):
-        _run_live(env, "notify.play_text", {"entity_id": "notify.x08a"})
+        _run_live(env, "notify.notify", {"entity_id": "notify.x08a"})
     fresh = env["gs"].get(env["grant"]["grant_id"])
     assert int(fresh["uses"]) == 0, fresh  # 校验在授权闸之前 ⇒ uses 不 bump
     rows = _audit_rows(env)
     assert "LIVE_RUN_EXECUTED" not in [r["type"] for r in rows], "拒派不许产生执行事件"
     refused = [r for r in rows if r["type"] == "HA_SERVICE_UNREGISTERED"]
-    assert refused and refused[0]["data"]["refused_actions"] == ["notify.play_text"], rows
+    assert refused and refused[0]["data"]["refused_actions"] == ["notify.notify"], rows
     # 错误信息不泄露服务器路径
     blob = json.dumps(rows, ensure_ascii=False) + str(_audit_rows(env))
     assert str(env["store"].root) not in blob
@@ -170,19 +185,22 @@ def test_t3_send_message_with_entity_array_dispatches(env):
     assert int(fresh["uses"]) == 1, fresh
 
 
-# ── T4 存量回归：注册表内的既有服务（notify.notify / light.turn_on）不拒 ────
+# ── T4 存量回归：注册表内的既有服务（notify.send_message / light.turn_on）不拒 ──
 def test_t4_registered_legacy_services_still_dispatch(env):
     _RecordingTransport.calls.clear()
-    out = _run_live(env, "notify.notify", {"entity_id": "notify.x08a", "message": "hi"})
+    # 样本用注册表桩**在场**的服务：T1/T2/T5/T7 专测缺席拒派（桩里 notify.notify 缺席），
+    # 本腿反证「注册内的服务照常派发」——notify.send_message（真面，837 词表也收）。
+    out = _run_live(env, "notify.send_message",
+                    {"entity_id": ["notify.x08a"], "message": "hi"})
     assert out["dispatch_result"]["verdict"] == "executed", out["dispatch_result"]
-    assert _RecordingTransport.calls[0][0] == "notify.notify"
+    assert _RecordingTransport.calls[0][0] == "notify.send_message"
 
 
 # ── T5 注册表拉不到 ⇒ fail-open 放行（执行面如实报，不是全拒）────────────
 def test_t5_registry_fetch_failure_fails_open(env, monkeypatch):
     monkeypatch.setattr(svc, "HATransport", _DeadRegistryTransport)
     svc._HA_SERVICE_REGISTRY_CACHE.clear()
-    out = _run_live(env, "notify.play_text", {"entity_id": "notify.x08a", "message": "hi"})
+    out = _run_live(env, "notify.notify", {"entity_id": "notify.x08a", "message": "hi"})
     # 没有被校验拒掉：走到了执行面（transport 桩成功 ⇒ executed）
     assert out["dispatch_result"]["verdict"] == "executed", out["dispatch_result"]
 
@@ -210,7 +228,7 @@ def test_t6_non_ha_actions_out_of_scope(env):
 def test_t7_order_with_fabricated_service_fails_with_advice(env):
     rec = svc.order_create(
         env["store"],
-        steps=[{"adapter": "ha", "action": "notify.play_text",
+        steps=[{"adapter": "ha", "action": "notify.notify",
                 "params": {"entity_id": "notify.x08a", "message": "hi"}}],
         agent="agent-a",
         output={"channels": ["mimo"], "text": "好了"},
@@ -225,6 +243,7 @@ def test_t7_order_with_fabricated_service_fails_with_advice(env):
     rows = [r for r in _audit_rows(env) if r["type"] == "TASK_ORDER_FINISHED"]
     assert rows and rows[0]["data"]["status"] == "failed"
     assert "服务不存在" in rows[0]["data"]["error"]
+    assert "notify.notify" in rows[0]["data"]["error"]
     # 拒派留痕双条：HA_SERVICE_UNREGISTERED（拒派事实）＋TASK_ORDER_FINISHED（订单终态）
     assert "HA_SERVICE_UNREGISTERED" in [r["type"] for r in _audit_rows(env)]
 
@@ -232,8 +251,8 @@ def test_t7_order_with_fabricated_service_fails_with_advice(env):
 # ── T8 建议文案单元腿：非 notify 域只列可用服务，notify 域附形状建议 ────────
 def test_t8_advice_text_shape():
     from autoforge.af_adapters.ha import ha_service_advice
-    msg = ha_service_advice("notify.play_text", REGISTRY)
-    assert "服务不存在：notify.play_text" in msg
+    msg = ha_service_advice("notify.notify", REGISTRY)
+    assert "服务不存在：notify.notify" in msg
     assert "notify.send_message" in msg and "数组" in msg
     other = ha_service_advice("light.dim_unknown", REGISTRY)
     assert "服务不存在：light.dim_unknown" in other

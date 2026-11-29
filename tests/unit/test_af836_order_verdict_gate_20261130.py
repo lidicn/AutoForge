@@ -147,7 +147,9 @@ def test_t1_failed_verdict_fails_the_order_not_done(env, monkeypatch):
 # ── T1b 端到端腿：真 live_run＋失败 transport ⇒ 三面同源，无分叉 ────────
 def test_t1b_real_live_run_failure_is_failed_everywhere(env, monkeypatch):
     monkeypatch.setattr(svc, "LIVE_TRANSPORT_FACTORY", lambda ha_url, token: _FailTransport())
-    rec = _create(env, [{"adapter": "ha", "action": "notify.play_text",
+    # 样本＝notify.notify（注册表桩缺席）：AF-837 词表前移后 play_text 会在静态层先拒，
+    # 走不到真 live_run 的授权计次与执行 verdict ⇒ 换注册表内缺席的合法形状服务名。
+    rec = _create(env, [{"adapter": "ha", "action": "notify.notify",
                          "params": {"entity_id": "notify.x08a", "message": "hi"}}])
     out = svc.order_tick(env["store"], now=rec["due_at"] + 1)
     assert out["results"][0]["status"] == "failed", out["results"][0]
@@ -260,7 +262,7 @@ def test_t7_order_receipts_surface_failure_facts(env, monkeypatch):
 # ── T8 grant 计次口径：执行尝试计数，失败不回退（口径核实腿，端到端）─────
 def test_t8_grant_uses_counts_attempts_not_successes(env, monkeypatch):
     monkeypatch.setattr(svc, "LIVE_TRANSPORT_FACTORY", lambda ha_url, token: _FailTransport())
-    rec = _create(env, [{"adapter": "ha", "action": "notify.play_text",
+    rec = _create(env, [{"adapter": "ha", "action": "notify.notify",
                          "params": {"entity_id": "notify.x08a", "message": "hi"}}])
     svc.order_tick(env["store"], now=rec["due_at"] + 1)
     fresh = env["gs"].get(env["grant"]["grant_id"])
