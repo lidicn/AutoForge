@@ -710,8 +710,11 @@ def test_real_repo_measurements_are_pinned():
     # 141 → 142（2026-11-17 AF×MA 批一）：`af_adapters.ma.MaAdapter.freshness_overrides`
     # （新鲜度阈值覆盖表：键集 ⊆ 三枚门面读、构造期校验后只读不再增）⇒ 就地豁免带理由，
     # ⛔ 不进 BOUNDED_CACHES（它是配置不是缓存，没有 TTL 腿）；基线名单一个数字没动。
-    assert len(bounded) == 6 and len(fixed) == 3
-    assert len(containers) == 142 and len(gate.BASELINE) == 113
+    # 142 → 143（2026-11-30 AF-835 批）：`af_service._HA_SERVICE_REGISTRY_CACHE`（派发前 HA 服务
+    # 注册表校验的取数缓存：键=ha_url、cap=8、ttl=300s、trim 写路径回收）⇒ 进 BOUNDED_CACHES 第 7 项
+    # （双腿齐全＋测试腿 T9）；bounded 6→7。基线名单一个数字没动（新容器注册、不进基线）。
+    assert len(bounded) == 7 and len(fixed) == 3
+    assert len(containers) == 143 and len(gate.BASELINE) == 113
 
     registered = {gate._registry_key(e["module"], e["attr"]) for e in bounded}
     assert registered <= containers, "注册表指向的容器扫不到：那条登记是给空气盖章"
