@@ -245,6 +245,58 @@ class HATransport:
         return out
 
 
+    def list_services(self, timeout: float = 5.0) -> dict[str, list[str]]:
+        """拉 HA 服务注册表：`GET /api/services` ⇒ `{domain: [services…]}`（AF-835）。
+
+        这是 HA **运行时**真源——notify 域实际注册的是 `send_message`/`notify` 等服务，
+        实体名尾巴（`notify.<实体名>`）不是服务名。失败（HA 不可达/HTTP 错/JSON 坏）向上抛，
+        **调用方决定 fail 方向**：live_run 的派发前校验对「注册表拉不到」fail-open
+        （校验器坏了不该把 HA 变成全拒；注册表里查无此服务才是拒派）。
+        出站形状与既有 GET 站点一致：走 `self._opener`（`_no_redirect_opener`，
+        挂 `_NoRedirectHandler` 重定向守卫，Bearer 只发给配置里那台 HA）。
+        """
+        self._refresh_if_stale()
+        req = urllib.request.Request(
+            f"{self.base_url}/api/services",
+            method="GET",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        with self._opener(req, timeout=float(timeout)) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        out: dict[str, list[str]] = {}
+        if isinstance(payload, list):
+            for item in payload:
+                if isinstance(item, Mapping) and item.get("domain"):
+                    out[str(item["domain"])] = sorted(
+                        str(s) for s in (item.get("services") or {})
+                    )
+        return out
+
+
+def ha_service_advice(action: str, registry: Mapping[str, Any]) -> str:
+    """AF-835 拒派文案：服务不存在＋该域现读可用服务＋notify 域的 send_message 形状建议。
+
+    判据钉的是这句字样：报错含「服务不存在」与「建议 notify.send_message」。
+    notify 域专项建议来自本卡实锤：`play_text` 是书房小爱**实体名**（`notify.…_x08a_
+    play_text_a_5_1`）的尾巴字样，黑盒据实体名臆造了服务名；真实可用面（HA 录库
+    324 次成功调用）＝`notify.send_message`，payload 带 `message`＋`entity_id` **数组**。
+    """
+    action = str(action or "").strip()
+    domain = action.split(".", 1)[0] if "." in action else action
+    known = registry.get(domain) if isinstance(registry, Mapping) else None
+    known_list = sorted(str(s) for s in known) if known else []
+    text = f"服务不存在：{action}（HA /api/services 注册表无此 domain.service）。"
+    if known_list:
+        text += f"{domain} 域当前注册的服务：{known_list}。"
+    if domain == "notify":
+        text += (
+            "建议 notify.send_message：payload 用 {\"message\": \"<文本>\", "
+            "\"entity_id\": [\"notify.<实体名>\", …]}——entity_id 是**数组**；"
+            "notify.<实体名尾巴> 是实体名不是服务名（黑盒臆造高发面，AF-835）。"
+        )
+    return text
+
+
 class HAStateProvider:
     """HA 状态源（REST，生产用）。
 

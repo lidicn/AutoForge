@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from .af_adapters import DEFAULT_HA_URL, HAAdapter, HAStateProvider, HATransport
+from .af_adapters.ha import ha_service_advice
 from .af_atomic import atomic_write_text
 from .af_catalog import DeviceCatalog
 from .af_conf import AUTO_MIN, SHADOW_LOW, ConfidenceStore, decision_for
@@ -2932,6 +2933,104 @@ def _live_config() -> dict[str, Any]:
     }
 
 
+# ── AF-835（2026-11-30）：派发前 HA 服务注册表校验 ─────────────────────────
+#: 注册表缓存 TTL（秒）：授权被拒的请求也会先过校验（校验在授权闸之前），没有缓存
+#: 会让每次无效请求都打一次 HA 的 /api/services。失败**不缓存**——HA 装了新服务要能尽快被发现。
+_HA_SERVICE_REGISTRY_TTL_S = 300.0
+#: 缓存键＝HA base_url。上界取 8：一个 AF 实例现实只对一台 HA（store 凭据＋env 各一枚键），
+#: 8 已是 4 倍余量；超出即淘汰最旧（`_trim_service_registry_cache`，判据 E：纯写不读也被回收）。
+#: 已登记进 `af_bounded_caches.BOUNDED_CACHES`（cap/ttl/trim 三腿＋测试）。
+_HA_SERVICE_REGISTRY_CAP = 8
+_HA_SERVICE_REGISTRY_CACHE: dict[str, tuple[float, dict[str, list[str]]]] = {}
+
+
+def _trim_service_registry_cache(now: float | None = None) -> None:
+    """注册表缓存的回收腿（BOUNDED_CACHES 登记：cap=`_HA_SERVICE_REGISTRY_CAP`／ttl=`_HA_SERVICE_REGISTRY_TTL_S`）。
+
+    先裁 TTL 过期条（过期缓存还占着键位、还会被读到旧值），再按写入时间裁超 cap 的最旧条。
+    ⛔ 纯写不读也回收——回收发生在写路径，不依赖有人来读。
+    """
+    stamp = float(time.time() if now is None else now)
+    expired = [k for k, (at, _reg) in _HA_SERVICE_REGISTRY_CACHE.items()
+               if stamp - at >= _HA_SERVICE_REGISTRY_TTL_S]
+    for k in expired:
+        _HA_SERVICE_REGISTRY_CACHE.pop(k, None)
+    while len(_HA_SERVICE_REGISTRY_CACHE) > _HA_SERVICE_REGISTRY_CAP:
+        oldest = min(_HA_SERVICE_REGISTRY_CACHE, key=lambda k: _HA_SERVICE_REGISTRY_CACHE[k][0])
+        _HA_SERVICE_REGISTRY_CACHE.pop(oldest, None)
+
+
+def _ha_service_registry(ha_url: str, token: str, *, store_root: "str | Path | None" = None,
+                         now: float | None = None) -> dict[str, list[str]] | None:
+    """拉（或读 TTL 缓存）HA 服务注册表；拉不到返回 None（fail-open，调用方放行不校验）。
+
+    AF-835 取数腿。fail 方向口径：**注册表拉不到 ⇒ 放行**（校验器坏了不该把 HA 变成
+    全拒——HA 不可达时执行面自己会如实失败，AF-836 订单面已把 verdict 透传成终态
+    failed）；**注册表在手但查无此服务 ⇒ 拒派**。缓存按 ha_url 键，TTL 300s、
+    cap 8 条（`_trim_service_registry_cache` 写路径回收，进 BOUNDED_CACHES）。
+    """
+    if not str(ha_url or "").strip():
+        return None
+    stamp = float(time.time() if now is None else now)
+    key = str(ha_url).rstrip("/")
+    cached = _HA_SERVICE_REGISTRY_CACHE.get(key)
+    if cached is not None and stamp - cached[0] < _HA_SERVICE_REGISTRY_TTL_S:
+        return cached[1]
+    try:
+        transport = HATransport(base_url=key, token=_ha_token(store_root) or token, timeout=5.0)
+        registry = transport.list_services()
+    except Exception:  # noqa: BLE001 —— 取表失败 fail-open（见 docstring），不把 HA 变成全拒
+        return None
+    _HA_SERVICE_REGISTRY_CACHE[key] = (stamp, registry)
+    _trim_service_registry_cache(stamp)
+    return registry
+
+
+def _refuse_unregistered_ha_services(graph: Any, *, ha_url: str, token: str,
+                                     store: "GraphStore | None" = None) -> None:
+    """派发前对 HA 域动作做服务注册表校验（AF-835，fail-fast）。
+
+    修法三条（卡面钉死）：
+    1. `/api/services` 里不存在该 `domain.service` ⇒ **拒派**——位置在授权闸**之前**，
+       所以不消耗授权（grant uses 不 bump）、不产生执行事件（`LIVE_RUN_EXECUTED`/
+       `af_action_called` 都不会出现）；
+    2. 拒派报错含**正确服务名建议**（`ha_service_advice`：该域现读可用服务清单；
+       notify 域专项建议 `notify.send_message`＋entity_id 数组形状）；
+    3. 拒派落审计 `HA_SERVICE_UNREGISTERED`（⛔ 不静默——执行事件这条路上没有别的留痕点）。
+    非 HA 适配器（tv/ma/inbox/http）动作不在此校验射程内（它们各有自己的动作面与守卫）。
+    """
+    actions = sorted({
+        str(node.action)
+        for auto in graph
+        for node in auto.nodes.values()
+        if node.kind == "do" and (node.adapter or "ha") == "ha"
+        and str(node.action or "").count(".") == 1
+    })
+    if not actions:
+        return
+    registry = _ha_service_registry(
+        ha_url, token, store_root=store.root if store is not None else None,
+    )
+    if registry is None:
+        return
+    bad = [a for a in actions
+           if a.split(".", 1)[0] not in registry
+           or a.split(".", 1)[1] not in registry.get(a.split(".", 1)[0], ())]
+    if not bad:
+        return
+    suggestions = {a: ha_service_advice(a, registry) for a in bad}
+    _grant_audit(
+        store, "HA_SERVICE_UNREGISTERED",
+        refused_actions=bad,
+        suggestions=suggestions,
+        registry_domains=sorted(registry)[:40],
+    )
+    raise ServiceError(
+        "拒绝真机下发（派发前校验，AF-835）：" + "；".join(suggestions[a] for a in bad),
+        status=400,
+    )
+
+
 def _advance_canary_windows(runtime: Any, *, max_rounds: int = 8) -> int:
     """D1 后半（2026-11-05）：**单发模式有界推进 canary 观察窗**。
 
@@ -3272,6 +3371,16 @@ def live_run(
     outside = sorted(targets - allow)
     if outside:
         raise ServiceError(f"写目标不在白名单内：{outside}", status=400)
+
+    # ★ AF-835（2026-11-30）：派发前 HA 服务注册表校验（fail-fast，⛔ 不发到 HA 才 400）。
+    #   位置纪律：在授权闸**之前**——拒派不消耗授权（uses 不 bump）、不产生执行事件；
+    #   在白名单**之后**——形状错（越界）比"服务名错"更早该被看见，与授权码闸的顺序纪律一致。
+    #   黑盒据实体名尾巴臆造服务名（notify.play_text 三单实锤，HA 对不存在服务一律 400）
+    #   在这里被拦下，报错带正确服务名建议；拒派事实落审计 HA_SERVICE_UNREGISTERED。
+    _refuse_unregistered_ha_services(
+        graph, ha_url=str(cfg["ha_url"]), token=_ha_token(store.root if store is not None else None),
+        store=store,
+    )
 
     # ★ v1.29.0：grant 通道的**范围／档位**判定。判定真源只有 `af_grant.GrantStore.check`，
     #   本层只负责喂它三样东西（动作清单／写目标／实体→区域的取值回调）并翻译成 ServiceError。

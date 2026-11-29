@@ -127,6 +127,12 @@ TASK_ORDER_FINISHED = "TASK_ORDER_FINISHED"
 TASK_ORDER_CANCELLED = "TASK_ORDER_CANCELLED"
 TASK_ORDER_EXPIRED = "TASK_ORDER_EXPIRED"
 
+#: AF-835（2026-11-30）：派发前服务注册表校验**拒派**留痕——`live_run` 对 IR 里的 HA 域动作
+#: 查 `/api/services` 注册表，查无此 `domain.service` 即拒派（不消耗授权、不产生执行事件）。
+#: 为什么单独一条：拒派发生在 `LIVE_RUN_EXECUTED` **之前**（执行事件根本不会出现），
+#: 没有这条就是「拒了但台账零痕迹」（⛔ 不静默）。数据带 refused_actions／建议文案。
+HA_SERVICE_UNREGISTERED = "HA_SERVICE_UNREGISTERED"
+
 #: 部署仪式台账的文件名（裁定 20261011 §3 Q13 丙：**只对 `DEPLOY_AUDIT` 这一族落盘**）。
 #: 落点跟着本次部署的 store 根走（见 `deploy_audit_sink`），所以它与 `write_conflicts.jsonl`
 #: 是同一家族——同一个挂载目录、同一条 `.gitignore`，不是新开的一类要轮转／要清理的对象。

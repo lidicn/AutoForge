@@ -118,6 +118,18 @@ BOUNDED_CACHES: list[dict[str, str]] = [
         "trim": "_purge_expired_locked",
         "test": "tests/unit/test_issued_tokens_digest_migration.py::test_issued_index_capped_without_reads",
     },
+    {
+        # AF-835（2026-11-30）：派发前 HA 服务注册表校验的取数缓存。键＝HA base_url
+        # （现实中一个实例 1 台 HA），cap=_HA_SERVICE_REGISTRY_CAP=8 硬上限、
+        # ttl=_HA_SERVICE_REGISTRY_TTL_S=300s，trim=_trim_service_registry_cache
+        # 在写路径回收（先裁 TTL 过期、再裁超 cap 最旧；判据 E：纯写不读也被回收）。
+        "module": "af_service",
+        "attr": "_HA_SERVICE_REGISTRY_CACHE",
+        "cap": "_HA_SERVICE_REGISTRY_CAP",
+        "ttl": "_HA_SERVICE_REGISTRY_TTL_S",
+        "trim": "_trim_service_registry_cache",
+        "test": "tests/unit/test_af835_service_registry_gate_20261130.py::test_t9_registry_cache_is_capped_and_expired_without_reads",
+    },
 ]
 
 FIXED_KEY_CACHES: list[dict[str, str]] = [
