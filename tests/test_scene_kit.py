@@ -41,7 +41,11 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 #: 只算**字节哈希**：本单不许改这两个文件一个字节。
 FROZEN = {
     "src/autoforge/af_scene.py": "753a819938e45aad708a53ea",
-    "src/autoforge/af_task_order.py": "43dbe2e9c680ec42bd0a3ecb",
+    # AF-838（2026-11-30）：af_task_order.py 随批演进（step_entity 数组感知＋
+    # step_target_entities 新增，白名单/grant targets 吃 entity_id 数组真面）——
+    # 场景契约不变量（每步独立过 grant／uses 每 run 一次／档位不落 IR）零改动，
+    # 本测试 §契约不变量 各腿照旧全绿，冻结哈希随批更新。
+    "src/autoforge/af_task_order.py": "ad4e53792d91a593231eada9",
 }
 
 
