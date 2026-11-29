@@ -76,6 +76,7 @@ from .af_task_order import (
     step_entity,
     step_event,
     step_summary,
+    step_target_entities,
 )
 from .af_telemetry import TelemetryStore, attach as attach_telemetry
 
@@ -4037,13 +4038,13 @@ def _order_precheck_steps(store: "GraphStore | None", *, grant_id: str, agent: s
     if room_of is None:
         room_of = _grant_room_of(store)
     for index, step in enumerate(steps):
-        entity = step_entity(step)
+        entities = step_target_entities(step)
         check = gs.check(
             grant,
             agent=agent,
             actions=[(str(step.get("adapter") or "ha"), str(step.get("action") or ""),
                       dict(step.get("params") or {}))],
-            targets=[entity] if entity else [],
+            targets=entities,
             room_of=room_of,
         )
         if check.hard_denied:
@@ -4295,11 +4296,12 @@ def _run_claimed_order(store: "GraphStore | None", ostore: TaskOrderStore,
                          reason="grant_revoked_mid_flight", cancelled_from_step=index + 1,
                          steps_done=index, due_at=_grant_iso(order.get("due_at")))
             return {"order_id": oid, "status": "cancelled", "record": record}
-        entity = step_entity(step)
         try:
             result = live_run(
                 build_step_ir(step, order_id=oid, index=index),
-                [entity] if entity else [f"task_order.{oid}"],
+                # AF-838：白名单取数组感知目标集（notify.send_message 的 entity_id 数组
+                # 真面）；空集（无实体动作）才回退订单占位实体。
+                step_target_entities(step) or [f"task_order.{oid}"],
                 [step_event(step, order_id=oid)],
                 confirm=True,
                 store=store,

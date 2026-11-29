@@ -147,13 +147,34 @@ def _iso_of(stamp: Any) -> str:
 
 
 def step_entity(step: Mapping[str, Any]) -> str:
-    """一步写到的实体（`params.entity_id`，缺省空串）。
+    """一步的**主实体**（触发源与 scope 校验的单一代表）。
 
     TaskOrder 的步是**结构化动作**，不是 IR 子图：`entity_id` 既是 scope 校验的输入，
     也是合成事件时的触发源（见 `build_step_ir`）。
+    AF-838（2026-11-30）：`entity_id` 允许**数组**形状（HA `notify.send_message` 真面，
+    录库 324 次成功调用全此形状）——数组取**首元素**作主实体（合成触发源需要一个
+    实体）；完整目标集走 `step_target_entities`（与 IR 侧 `Node.target_entities` 同
+    语义），⛔ 再把 list `str()` 化成 `['a','b']` 伪实体。
     """
     params = step.get("params") if isinstance(step.get("params"), Mapping) else {}
-    return str(params.get("entity_id") or "")
+    raw = params.get("entity_id")
+    if isinstance(raw, (list, tuple)):
+        return str(raw[0]) if raw else ""
+    return str(raw or "")
+
+
+def step_target_entities(step: Mapping[str, Any]) -> list[str]:
+    """一步写到的**全部实体**（AF-838：数组形状真源，与 IR `Node.target_entities` 同语义）。
+
+    白名单（`live_run` 的 `live_allow`）与 grant scope 校验的 `targets` 都从这里取，
+    保证「订单步的目标集」与「同 params 直接过 live_run」完全一致。
+    """
+    params = step.get("params") if isinstance(step.get("params"), Mapping) else {}
+    raw = params.get("entity_id")
+    if isinstance(raw, (list, tuple)):
+        return [str(x) for x in raw]
+    single = str(raw or "").strip()
+    return [single] if single else []
 
 
 def step_summary(step: Mapping[str, Any]) -> str:
