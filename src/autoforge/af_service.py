@@ -4105,6 +4105,28 @@ def _order_default_text(order: Mapping[str, Any]) -> str:
     return f"你订的{len(steps)}步任务已经按顺序做完了"
 
 
+def _order_step_verdict(result: Mapping[str, Any] | None) -> dict[str, Any]:
+    """订单步的执行裁决（AF-836：订单终态**必须透传执行 verdict**）。
+
+    单发回执顶层 `ok` 在 `live_run` 是常量 true（AF-745 口径：未点火也不是下发失败，
+    ok 的语义是"这次调用完成了"）⇒ ⛔ 不能拿它当"这一步做完了"。订单步的完成事实
+    唯一真源＝`dispatch_result`（`_dispatch_verdict` 从 runtime.audit 算，审计与回执同源）。
+    `executed` 是唯一全绿档：failed／partially_failed 是有失败事实；`nothing_dispatched`
+    是动作根本没派发（图没跑/触发没命中）——把它记 done 与 AF-733 的空转假绿同族
+    （r1/r3/r4 三单实证：verdict=failed 而订单终态 done）。
+    """
+    data = result if isinstance(result, Mapping) else {}
+    block = data.get("dispatch_result") if isinstance(data.get("dispatch_result"), Mapping) else {}
+    verdict = str(block.get("verdict") or "")
+    return {
+        "verdict": verdict,
+        "executed_ok": verdict == "executed",
+        "failed_detail": [str(d) for d in (block.get("failed_detail") or []) if str(d)],
+        "failed": int(block.get("failed") or 0),
+        "dispatched": int(block.get("dispatched") or 0),
+    }
+
+
 def _order_step_receipt(index: int, step: Mapping[str, Any], result: Mapping[str, Any] | None,
                         *, error: str = "") -> dict[str, Any]:
     base = {"index": index + 1, "action": str(step.get("action") or ""),
@@ -4113,11 +4135,15 @@ def _order_step_receipt(index: int, step: Mapping[str, Any], result: Mapping[str
         base.update({"ok": False, "error": error})
         return base
     data = result or {}
+    outcome = _order_step_verdict(result)
     base.update({
-        # ok 取自 `live_run` 的真实裁决（它自己由实例终态派生），⛔ 不在这里写常量 True
-        "ok": bool(data.get("ok")),
+        # AF-836：ok 派生自执行裁决（`executed` 是唯一全绿档）。旧实现抄 `data.get("ok")`
+        # ——而 live_run 回执顶层 ok 是常量 true ⇒ 执行失败的步回执也带 ok:true（假绿同源）。
+        "ok": outcome["executed_ok"],
         "authorized_by": str(data.get("authorized_by") or ""),
-        "verdict": str(data.get("dispatch_result") or ""),
+        # AF-836：verdict 取裁决里的 verdict 字符串。旧实现 `str(data.get("dispatch_result"))`
+        # ——dispatch_result 是 dict ⇒ 步骤回执的 verdict 一直是 dict 的 repr，读面没法用。
+        "verdict": outcome["verdict"],
         "writes": list(data.get("writes") or []),
         "grant": data.get("grant") if isinstance(data.get("grant"), Mapping) else None,
     })
@@ -4177,6 +4203,24 @@ def _run_claimed_order(store: "GraphStore | None", ostore: TaskOrderStore,
             status = "failed"
             break
         ostore.record_step(oid, _order_step_receipt(index, step, result))
+        # AF-836：执行裁决透传。`live_run` 对「HA 拒收/动作失败」**不抛** ServiceError——
+        # 它把失败如实记进 runtime.audit 并在 `dispatch_result` 里报 failed；订单循环此前
+        # 只看异常不看裁决 ⇒ verdict=failed 的步被静默跳过、订单终态照记 done（审计
+        # LIVE_RUN_EXECUTED verdict=failed／回执 TASK_ORDER_FINISHED status=done 分叉，
+        # r1/r3/r4 三单实证，AF-733 同族订单面残留）。修法：`executed` 是唯一全绿档，
+        # 其余翻 failed＋failed_detail（与审计同源）；后续步不发起（与 ServiceError 分支
+        # 同一口径——按序步骤，前一步失败时后一步多半依赖它的效果）。
+        outcome = _order_step_verdict(result)
+        if not outcome["executed_ok"]:
+            detail = "；".join(outcome["failed_detail"][:3]) or "无失败明细（动作未派发）"
+            failure = {
+                "index": index + 1,
+                "error": f"第 {index + 1} 步执行裁决 {outcome['verdict']}：{detail}",
+                "verdict": outcome["verdict"],
+                "failed_detail": outcome["failed_detail"],
+            }
+            status = "failed"
+            break
 
     if status == "running":
         # 全部步成功 ⇒ 交付 output（交付失败**不改**任务状态：动作已经做完了）
@@ -4188,13 +4232,22 @@ def _run_claimed_order(store: "GraphStore | None", ostore: TaskOrderStore,
             logger.warning("TASK_ORDER_OUTPUT_DELIVERY_FAILED order=%s err=%s", oid, exc)
         status = "done"
 
-    record = ostore.finish(oid, status=status,
-                           extra={"reason": failure.get("error", ""), "failed_step": failure.get("index", 0)})
+    extra: dict[str, Any] = {"reason": failure.get("error", ""), "failed_step": failure.get("index", 0)}
+    if failure:
+        # AF-836：失败单的终态记录带裁决与失败明细（⛔ 审计 failed／回执 done 分叉，
+        # 两面必须都看得见失败事实；明细与 LIVE_RUN_EXECUTED 的 verdict 块同源）。
+        extra["verdict"] = str(failure.get("verdict") or "")
+        extra["failed_detail"] = [str(d) for d in (failure.get("failed_detail") or [])]
+    record = ostore.finish(oid, status=status, extra=extra)
     _grant_audit(
         store, "TASK_ORDER_FINISHED", order_id=oid, agent=order.get("agent"),
         status=status, due_at=_grant_iso(order.get("due_at")),
         steps_total=len(steps), steps_done=len((record.get("receipt") or {}).get("steps") or []),
         failed_step=failure.get("index", 0), error=failure.get("error", ""),
+        **({
+            "verdict": str(failure.get("verdict") or ""),
+            "failed_detail": [str(d) for d in (failure.get("failed_detail") or [])],
+        } if failure else {}),
         subject=str(order.get("agent") or ""),
     )
     return {"order_id": oid, "status": status, "record": record}
@@ -4283,6 +4336,12 @@ def order_receipts(
             "agent": str(data.get("agent") or ""),
             "status": str(data.get("status") or ""),
             "reason": str(data.get("reason") or ""),
+            # AF-836：终态失败事实透传（error 是 FINISHED 的失败文案；verdict/failed_detail
+            # 与 LIVE_RUN_EXECUTED 同源）。缺文件档/旧流水无这些键 ⇒ 空值，⛔ 不伪造。
+            "error": str(data.get("error") or ""),
+            "verdict": str(data.get("verdict") or ""),
+            "failed_detail": [str(d) for d in data.get("failed_detail") or []]
+            if isinstance(data.get("failed_detail"), list) else [],
             "steps": data.get("steps") or [],
         })
         if len(items) >= n:
