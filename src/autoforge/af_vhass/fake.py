@@ -162,6 +162,8 @@ SERVICE_STATE: dict[tuple[str, str], str] = {
     ("script", "turn_on"): "on",          # script 运行：FakeHA 标记 active，不展开到真实脚本链
     ("script", "turn_off"): "off",        # script 停止
     ("notify", "notify"): "on",           # notify.notify：副作用不可观测（发手机），
+    # AF-837：HA 真实播报服务面（录库 324 次成功调用）；副作用不可观测，同样给"已触发"态
+    ("notify", "send_message"): "on",
     ("persistent_notification", "create"): "on",  #    但 FakeHA 给一个"已触发"状态让仿真不跳过
     # ── F1 P2/P3：高频设备域补全（vacuum 扫地机 / valve 阀门 / water_heater 热水器）─────
     ("vacuum", "start"): "cleaning",

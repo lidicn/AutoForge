@@ -49,7 +49,10 @@ _KNOWN_DOMAIN_SERVICES: dict[str, frozenset[str]] = {
     "script":   frozenset({"turn_on", "turn_off"}),
 
     # F1 P1：副作用不可观测域（发手机/推送，shadow 走 EXEMPT verdict）
-    "notify":                  frozenset({"notify"}),
+    # AF-837（2026-11-30）：补 `send_message`——HA 录库 324 次成功调用的真实服务面
+    # （`notify.send_message`＋`entity_id` 数组）。`play_text` 是实体名尾巴（黑盒臆造），
+    # ⛔ 不是服务名。静态词表是 IR 表达面词表；运行时真源仍是 `/api/services`（AF-835 校验）。
+    "notify":                  frozenset({"notify", "send_message"}),
     "persistent_notification": frozenset({"create"}),
 
     # F1 P2/P3：高频设备域（扫地机/阀门/热水器）

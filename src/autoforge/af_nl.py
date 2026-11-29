@@ -59,6 +59,9 @@ _ACTION_VERBS: dict[str, str] = {
     "script.turn_on": "运行脚本",
     "script.turn_off": "停止脚本",
     "notify.notify": "发送通知",
+    # AF-837：HA 真实播报服务面（notify.send_message＋entity_id 数组）。动词与 notify.notify
+    # 区分（「发送消息」）——反查表按「动词×domain」唯一消歧，同动词会让 roundtrip 反解失败。
+    "notify.send_message": "发送消息",
     "persistent_notification.create": "弹一条通知",
     "vacuum.start": "开始清扫",
     "vacuum.pause": "暂停清扫",

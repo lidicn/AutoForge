@@ -139,6 +139,16 @@ DOMAIN_AFFORDANCE: dict[str, dict[str, Any]] = {
         "services": {"turn_on": {}, "turn_off": {}},
         "note": "运行中 state=on。调用后不等待执行完成（非阻塞）。",
     },
+    "notify": {
+        "states": ["on", "off"],
+        "services": {
+            "notify": {"message": "通知正文", "title": "标题（可选）"},
+            "send_message": {"message": "通知正文",
+                             "entity_id": "数组：[\"notify.<实体名>\", …]（HA 录库真面）"},
+        },
+        "note": "副作用不可观测（发手机/推送）；实体名尾巴（如 …_play_text_a_5_1）⛔ 不是服务名——"
+                "真实播报面是 notify.send_message（AF-835/837）。",
+    },
     "automation": {
         "states": ["on", "off"],
         "services": {"turn_on": {}, "turn_off": {}, "trigger": {}},

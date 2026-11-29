@@ -126,6 +126,7 @@ def _params_core(action: str, params: dict) -> tuple:
         "climate.set_fan_mode": ("fan_mode",),
         "climate.set_preset_mode": ("preset_mode",),
         "notify.notify": ("message",),
+        "notify.send_message": ("message",),
         "persistent_notification.create": ("message",),
     }
     keys |= set(table.get(action, ()))

@@ -105,10 +105,13 @@ def test_canary_without_state_mapping_is_unmodeled_not_verified():
 
     修复前这条走"干净通过"，白拿一条 verified 证据；现在单列 unmodeled，
     且 verified 必须为 0——否则本守护变红。
+
+    样本（AF-837 换）：`notify.send_message` 已随 AF-837 补进 SERVICE_STATE
+    （真面建模），未建模样本改用黑盒臆造的 `notify.play_text`（实体名尾巴，⛔ 不是服务名）。
     """
-    graph = _graph(action="notify.send_message")
+    graph = _graph(action="notify.play_text")
     # 前提要钉住：该动作确实没有 SERVICE_STATE 映射，否则本守护测的不是这条路径
-    assert ("notify", "send_message") not in SERVICE_STATE
+    assert ("notify", "play_text") not in SERVICE_STATE
     runtime = _runtime(graph, {"binary_sensor.m": "off", "light.x": "off"})
     runtime.publish(BusEvent.of("binary_sensor.m", "on"))
 
