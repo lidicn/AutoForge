@@ -1450,11 +1450,14 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
     (
         "af_ma_query",
         "【AF×MA 取数】向 memory-agent（MA）取**只读**读数：自动化上下文／自动化机会／成员习惯，"
-        "以及分析模板类取数（模板列表／导出洞察／按模板跑分析）。**只读**——写向"
-        "（报告自动化结果）不经此工具，走 IR 的 `do` + 授权闸。"
+        "分析模板类取数（模板列表／导出洞察／按模板跑分析），"
+        "数据面读数（数据覆盖 get_data_coverage／数据质量 get_data_quality／行为预测 "
+        "get_behavior_prediction／候选规则 list_candidate_rules／规则召回审计 audit_rule_recall）。"
+        "**只读**——写向（报告自动化结果）不经此工具，走 IR 的 `do` + 授权闸。"
         "参数：action(str 必填，只读动作逐字：route_question/list_analysis_templates/"
         "export_insight/run_analysis_template/get_automation_context/"
-        "get_automation_opportunities/get_member_habits)、"
+        "get_automation_opportunities/get_member_habits/get_data_coverage/get_data_quality/"
+        "get_behavior_prediction/list_candidate_rules/audit_rule_recall)、"
         "params(object 可选，键名必须与该 action 的入参名单逐字一致，名单外的键拒收)、"
         "entity_id(str 可选，把 entities[] 里那一枚实体的标量挑到 data.entity，不转给 MA)。"
         "返回与适配器同形：{success, data, error}。",
@@ -1465,7 +1468,9 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
                     "type": "string",
                     "description": "只读动作名（逐字）：route_question / list_analysis_templates / "
                                    "export_insight / run_analysis_template / get_automation_context / "
-                                   "get_automation_opportunities / get_member_habits",
+                                   "get_automation_opportunities / get_member_habits / "
+                                   "get_data_coverage / get_data_quality / get_behavior_prediction / "
+                                   "list_candidate_rules / audit_rule_recall",
                 },
                 "params": {
                     "type": "object",

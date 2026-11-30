@@ -126,6 +126,15 @@ MA_ACTIONS: dict[str, tuple[str, ...]] = {
         "rule_ref", "outcome", "at", "automation_decision",
         "user_response", "context_ref", "evidence", "note",
     ),
+    # ── 扩面批三（2026-11-30，卡面 §〇 PM 亲连实摸五枚真实返回；参数名单按实摸钉）─────────
+    # 全部只读。`get_behavior_prediction` 人名错配只回空统计不报错（MA 侧 pitfall）——
+    # AF 侧如实透传 `data_days=0/空统计`，⛔ 不造 NOT_FOUND（卡面待定项默认值）。
+    # `audit_rule_recall.rooms` 是**逗号分隔多房间**可选参数（留空=全部）。
+    "get_data_coverage": ("days",),
+    "get_data_quality": ("days",),
+    "get_behavior_prediction": ("person", "weekday"),
+    "list_candidate_rules": ("status",),
+    "audit_rule_recall": ("days", "rooms"),
 }
 
 #: MA 动作的"房间范围来源"——grant 的房间闸对 MA 怎么落（DCD 20261128 Q1/Q2）。
@@ -135,8 +144,18 @@ MA_ROOM_PARAMS: dict[str, tuple[str, ...]] = {
     "get_automation_opportunities": ("room",),
     "get_member_habits": ("room", "entity"),
 }
+#: AF-批三（2026-11-30）：扩面五枚全只读、**均无单值房间入参** ⇒ 按整屋口径要求 grant 含 `all`。
+#: `audit_rule_recall.rooms` 是**逗号分隔多值**参数（卡面首选「逐房间过 grant」，但既有
+#: `MA_ROOM_PARAMS` 单值形状（`room`/`entity` 各取一值）没有任何多值先例；若为此在
+#: `af_grant.check` 里加逗号切分分支＝新形状进安全核心，超卡面「回退口径」的预期）。
+#: 按回退口径整枚按 unbounded 处理（TODO：多值 rooms 的逐房间授权腿另立卡；当前 rooms
+#: 仅作为 MA 侧查询过滤参数，不参与 AF 授权判定——授权要求更严，⛔ 不会放行超范围）。
 MA_UNBOUNDED_ACTIONS = frozenset({
     "run_analysis_template", "route_question", "export_insight", "report_automation_outcome",
+    # 扩面批三五枚（get_data_coverage/get_data_quality/get_behavior_prediction/
+    # list_candidate_rules 无房间入参；audit_rule_recall 见上方 TODO 按回退口径）
+    "get_data_coverage", "get_data_quality", "get_behavior_prediction",
+    "list_candidate_rules", "audit_rule_recall",
 })
 MA_CATALOG_ONLY_ACTIONS = frozenset({"list_analysis_templates"})
 
@@ -154,7 +173,9 @@ FACADE_READS = frozenset(
 )
 AF_ONLY_PARAMS = frozenset({"entity_id"})
 _REQUIRED_PARAMS = {"route_question": ("question",), "export_insight": ("template_id",),
-                    "run_analysis_template": ("template_id",)}
+                    "run_analysis_template": ("template_id",),
+                    # 扩面批三：人名是 prediction 的必需键（卡面 §〇 实摸 person=lidicn）
+                    "get_behavior_prediction": ("person",)}
 
 #: 三条动作"成功载荷该长什么样"的键名单，逐枚现读 MA 入库面（`mcp_server.py` 的四个 `@mcp.tool`
 #: 与 `templates.py:693-705`）。`route_question` 是 spec 驱动（全仓无 `def route_question`），
@@ -171,6 +192,17 @@ _REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
     "get_member_habits": ("as_of", "habits", "data", "sufficient"),
     # 批二写向：回执两键（契约 2.3 输出列）——`staging` 必须是 True，见 `MA_STAGING_VIOLATION` 那条守卫。
     "report_automation_outcome": ("memory_id", "staging"),
+    # 扩面批三（2026-11-30，按卡面 §〇 实摸返回形状钉「至少一键在」的核心键）：
+    # ⛔ 不钉 `ok`——它在成功载荷里恒在，放进 required 会让「至少一键在」判据永真（白钉）；
+    # 判据要挡的是「除 ok 外读不到内容」的形状塌。
+    "get_data_coverage": ("days",),
+    "get_data_quality": ("checks",),
+    # 卡面字面钉 `ok/person/daily_routine`；`ok` 恒在无判据力 ⇒ 钉 person＋daily_routine
+    # （person 是人名回显、daily_routine 是预测主体块；arrival_prediction 可选、不硬要）。
+    "get_behavior_prediction": ("person", "daily_routine"),
+    "list_candidate_rules": ("count", "rules"),
+    # 卡面字面钉 `ok/start/end/audit`；同理去掉恒在的 ok。
+    "audit_rule_recall": ("start", "end", "audit"),
 }
 #: 门面读的**事实块**键（`as_of` 不算事实）：至少一键在——只带 `as_of` 的空壳不算成功
 #: （⛔ 不返回空 dict 让 `result_var` 静默绑成空值，与 `_REQUIRED_KEYS` 同一条纪律）。
@@ -197,7 +229,24 @@ FRESHNESS_BY_READ: dict[str, float] = {
     "get_automation_context": FRESHNESS_REALTIME_S,
     "get_automation_opportunities": FRESHNESS_HABITS_S,
     "get_member_habits": FRESHNESS_HABITS_S,
+    # ── 扩面批三（2026-11-30）：五枚统计/审计类读数默认 3600s（卡面待定项默认值）──────
+    # 语义调整（卡面允许）：这五枚是**窗口聚合/统计**读数（7 天覆盖、30 天质量、历史预测、
+    # 候选规则、审计回放），实摸返回**没有 `as_of` 字段**（不是对的漏发，是契约无此字段）；
+    # 因此对它们「as_of 缺失 ⇒ 不判陈旧、只标 `as_of_absent` 事实」（见 `_STATS_READS`）；
+    # 对端若给了 `as_of`/`stale_after_s` 仍按 3600s 窗口判（只许收紧不放宽，既有纪律）。
+    "get_data_coverage": FRESHNESS_HABITS_S,
+    "get_data_quality": FRESHNESS_HABITS_S,
+    "get_behavior_prediction": FRESHNESS_HABITS_S,
+    "list_candidate_rules": FRESHNESS_HABITS_S,
+    "audit_rule_recall": FRESHNESS_HABITS_S,
 }
+#: 扩面批三的**统计类**读（无 as_of 契约）：新鲜度闸对它们「as_of 缺失不判陈旧」。
+#: 与门面三枚（`as_of` 是必需键、缺失＝证不出新鲜＝陈旧）分开——⛔ 不给无此字段的契约
+#: 钉一条恒 stale 的假红。
+_STATS_READS = frozenset({
+    "get_data_coverage", "get_data_quality", "get_behavior_prediction",
+    "list_candidate_rules", "audit_rule_recall",
+})
 #: 载荷里对端给的建议阈值键（契约 §2.5）。取 `min(本层, 对端)`：对端更严就听对端的，
 #: 更宽**不放宽**（"AF 可收紧不可放宽"）。
 FRESHNESS_FIELD_LIMIT = "stale_after_s"
@@ -291,12 +340,15 @@ def assess_freshness(
     *,
     now: datetime,
     overrides: Mapping[str, float] | None = None,
+    absent_is_stale: bool = True,
 ) -> dict[str, Any]:
     """**新鲜度闸单点实现**（契约 §2.5）：给一份读载荷判"这份事实还新不新"。
 
     返回 `{as_of, age_s, stale_after_s, stale, reason}`：
     - `stale_after_s` ＝ `min(本层阈值/覆盖值, 对端 stale_after_s)`——只许收紧，⛔ 不放宽；
     - `as_of` 缺失／解不出 ⇒ `stale=True`（`reason=as_of_unreadable`）＝**证不出新鲜就当陈旧**；
+    - `absent_is_stale=False`（扩面批三的统计类读：契约无 as_of 字段）⇒ 缺失时 `stale=False`
+      ＋`reason=as_of_absent`（如实标"无此字段"，⛔ 不给无此字段的契约钉恒 stale 假红）；
     - 未来时刻（时钟回拨）把年龄夹到 0 并留 `clock_skew_s` 事实（⛔ 不静默变负）。
     """
     thresholds = {**FRESHNESS_BY_READ, **(overrides or {})}
@@ -307,6 +359,14 @@ def assess_freshness(
     raw_as_of = parsed.get("as_of")
     moment = parse_as_of(raw_as_of)
     if moment is None:
+        if not absent_is_stale:
+            return {
+                "as_of": raw_as_of,
+                "age_s": None,
+                "stale_after_s": limit,
+                "stale": False,
+                "reason": "as_of_absent",
+            }
         return {
             "as_of": raw_as_of,
             "age_s": None,
@@ -624,12 +684,13 @@ class MaAdapter:
                     action=name,
                 )
             data["entity"] = entity
-        # ③ 批一三枚门面：新鲜度闸（**单点**）＋数据不足事实——两条分开断言、都当事实带回，
+        # ③ 批一三枚门面＋扩面批三五枚统计读：新鲜度闸（**单点**）——两条分开断言、都当事实带回，
         #    ⛔ 都不翻成 error（陈旧／没数据都是自动化要能"看见并降级"的输入）。
         degraded: list[str] = []
-        if name in FACADE_READS:
+        if name in FRESHNESS_BY_READ:
             freshness = assess_freshness(
-                name, parsed, now=self._clock(), overrides=self.freshness_overrides
+                name, parsed, now=self._clock(), overrides=self.freshness_overrides,
+                absent_is_stale=name not in _STATS_READS,
             )
             data["freshness"] = freshness
             if freshness["stale"]:

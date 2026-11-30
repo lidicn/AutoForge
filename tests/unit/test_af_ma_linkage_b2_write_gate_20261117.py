@@ -284,4 +284,4 @@ def test_af_outbound_tool_face_is_still_39():
     """
     assert len(af_mcp.TOOLS) == 41
     assert _WRITE not in {row[0] for row in af_mcp.TOOLS}, "写向客户端是出向调用，⛔ 不进 AF 对外工具面"
-    assert len(MA_ACTIONS) == 8
+    assert len(MA_ACTIONS) == 13  # 扩面批三：7 只读＋1 写＋五枚数据面只读
