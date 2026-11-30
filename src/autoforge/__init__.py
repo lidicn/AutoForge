@@ -4,6 +4,6 @@
 详见 docs/NAMING.md。
 """
 
-__version__ = "1.30.26"
+__version__ = "1.30.27"
 
 __all__ = ["__version__"]
