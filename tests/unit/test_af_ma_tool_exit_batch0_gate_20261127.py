@@ -117,7 +117,8 @@ def test_read_whitelist_is_ma_actions_minus_write():
     assert "report_automation_outcome" not in _MA_READ_ACTIONS
     # 扩面批三（2026-11-30）：批0 的 7 枚 ＋ 五枚数据面只读（coverage/quality/prediction/
     # candidate_rules/audit_rule_recall）＝ 12；写向仍 1 枚不进工具面。
-    assert len(_MA_READ_ACTIONS) == 12
+    # 扩面批四（2026-11-30）：再 ＋ get_device_usage / list_members ＝ 14。
+    assert len(_MA_READ_ACTIONS) == 14
 
 
 def test_tools_list_endpoint_exposes_af_ma_query():

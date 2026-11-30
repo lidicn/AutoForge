@@ -135,6 +135,18 @@ MA_ACTIONS: dict[str, tuple[str, ...]] = {
     "get_behavior_prediction": ("person", "weekday"),
     "list_candidate_rules": ("status",),
     "audit_rule_recall": ("days", "rooms"),
+    # ── 扩面批四（2026-11-30，卡面 §〇 PM 亲连实摸两枚；参数名单逐字取自 MA 侧
+    #    `tool_schema.TOOL_SPECS`）────────────────────────────────────────────────
+    # `get_device_usage` 是 route_question 推荐面的定量工具（设备开关/时长/每日分布），
+    # 定位方式可用 query/room/category 语义定位；十参里只排除 `entity_id`——它在 AF 工具面
+    # 是**专用键**（`af_ma_query.entity_id`，只从 `entities[]` 挑标量、不转给 MA），
+    # 同形冲突时会把"精确定位"变成"挑不到 entity 就失败"，故本卡不透传（精确定位走 query）。
+    # `list_members` 无入参（MA 侧 `params=[]`）——真空元组：名单外任何键都拒收。
+    "get_device_usage": (
+        "query", "room", "category", "days", "start", "end",
+        "on_states", "debounce_seconds", "include_timeline",
+    ),
+    "list_members": (),
 }
 
 #: MA 动作的"房间范围来源"——grant 的房间闸对 MA 怎么落（DCD 20261128 Q1/Q2）。
@@ -156,6 +168,10 @@ MA_UNBOUNDED_ACTIONS = frozenset({
     # list_candidate_rules 无房间入参；audit_rule_recall 见上方 TODO 按回退口径）
     "get_data_coverage", "get_data_quality", "get_behavior_prediction",
     "list_candidate_rules", "audit_rule_recall",
+    # 扩面批四两枚（卡面 §〇）：get_device_usage 的 room 是"定位提示"不是范围边界
+    # （同一次调用还可带 query/category 定位到别的房间的设备，按 room 放过会超范围）⇒
+    # 与成员名册面 list_members 一起按整屋口径要求 grant 含 `all`。
+    "get_device_usage", "list_members",
 })
 MA_CATALOG_ONLY_ACTIONS = frozenset({"list_analysis_templates"})
 
@@ -203,6 +219,11 @@ _REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
     "list_candidate_rules": ("count", "rules"),
     # 卡面字面钉 `ok/start/end/audit`；同理去掉恒在的 ok。
     "audit_rule_recall": ("start", "end", "audit"),
+    # 扩面批四（2026-11-30，按卡面 §〇 实摸返回形状钉；同上⛔ 不钉恒在的 `ok`）：
+    # list_members 的核心是名册块；get_device_usage 的汇总数（device_count/total_on_seconds）
+    # 与 per-device 明细（devices）任一在即非空壳，`days` 是可选日分布、不硬要。
+    "list_members": ("members",),
+    "get_device_usage": ("device_count", "total_on_seconds", "devices"),
 }
 #: 门面读的**事实块**键（`as_of` 不算事实）：至少一键在——只带 `as_of` 的空壳不算成功
 #: （⛔ 不返回空 dict 让 `result_var` 静默绑成空值，与 `_REQUIRED_KEYS` 同一条纪律）。
@@ -239,6 +260,10 @@ FRESHNESS_BY_READ: dict[str, float] = {
     "get_behavior_prediction": FRESHNESS_HABITS_S,
     "list_candidate_rules": FRESHNESS_HABITS_S,
     "audit_rule_recall": FRESHNESS_HABITS_S,
+    # 扩面批四同族（2026-11-30）：设备用量是 7 天窗口聚合、成员名册是档案面，
+    # 两者实摸都无 `as_of` ⇒ 走 `_STATS_READS` 的 absent 语义；window/days 不是 as_of。
+    "get_device_usage": FRESHNESS_HABITS_S,
+    "list_members": FRESHNESS_HABITS_S,
 }
 #: 扩面批三的**统计类**读（无 as_of 契约）：新鲜度闸对它们「as_of 缺失不判陈旧」。
 #: 与门面三枚（`as_of` 是必需键、缺失＝证不出新鲜＝陈旧）分开——⛔ 不给无此字段的契约
@@ -246,6 +271,8 @@ FRESHNESS_BY_READ: dict[str, float] = {
 _STATS_READS = frozenset({
     "get_data_coverage", "get_data_quality", "get_behavior_prediction",
     "list_candidate_rules", "audit_rule_recall",
+    # 扩面批四（2026-11-30）：同族统计/档案读，实摸无 as_of。
+    "get_device_usage", "list_members",
 })
 #: 载荷里对端给的建议阈值键（契约 §2.5）。取 `min(本层, 对端)`：对端更严就听对端的，
 #: 更宽**不放宽**（"AF 可收紧不可放宽"）。

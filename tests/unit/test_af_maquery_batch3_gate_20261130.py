@@ -98,11 +98,13 @@ def _adapter(monkeypatch, parsed=None, *, action_name=""):
 
 # ── T1 白名单 7→12（派生真源）＋既有 7 枚回归＋写向不漂 ─────────────────
 def test_t1_read_whitelist_is_12_and_old_seven_kept():
-    assert len(_MA_READ_ACTIONS) == 12
+    # 批四（2026-11-30）再 +2（get_device_usage/list_members）⇒ 14 只读、15 总量；
+    # 本件只钉「批三的 12 枚回归不破」，绝对计数随批四抬档。
+    assert len(_MA_READ_ACTIONS) == 14
     assert BASELINE_READ <= _MA_READ_ACTIONS
     assert set(BATCH3) <= _MA_READ_ACTIONS
     assert "report_automation_outcome" not in _MA_READ_ACTIONS
-    assert len(MA_ACTIONS) == 13  # 12 只读＋1 写
+    assert len(MA_ACTIONS) == 15  # 14 只读＋1 写
     assert WRITE_ACTIONS == frozenset({"report_automation_outcome"})
     # MCP 工具枚数不动（41）
     assert len(TOOLS) == 41

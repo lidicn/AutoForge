@@ -689,7 +689,7 @@ def _t_get_entity_history(store: GraphStore, args: dict[str, Any],
     )
 
 
-#: 批0 只读白名单＝`MA_ACTIONS` 减去 `WRITE_ACTIONS`（现读 7 枚）。**派生**自两枚真源，
+#: 批0 只读白名单＝`MA_ACTIONS` 减去 `WRITE_ACTIONS`（现读 14 枚）。**派生**自两枚真源，
 #: ⛔ 不手抄第二份字面量（单一真源纪律：手抄迟早分叉，且会被分层/单一真源检查判红）。
 _MA_READ_ACTIONS = frozenset(name for name in MA_ACTIONS if name not in WRITE_ACTIONS)
 
@@ -703,7 +703,7 @@ def _t_ma_query(store: GraphStore, args: dict[str, Any],
     （`MA_TOOL_UNREGISTERED`／`MA_WRITE_SCOPE_DENIED`）全部在 `MaAdapter.call()` 里。
     本函数只做三件事：**解包 → 白名单分流 → 委托**。
 
-    白名单＝`MA_ACTIONS` 减 `WRITE_ACTIONS`（现读 7 枚只读动作）。写向
+    白名单＝`MA_ACTIONS` 减 `WRITE_ACTIONS`（现读 14 枚只读动作）。写向
     （`report_automation_outcome`）**不进工具面**——它是写向，必须走 IR 的 `do` +
     授权闸，⛔ 不在这里暴露成 agent 可直调的出口（出资人红线）。
 
@@ -1452,12 +1452,14 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
         "【AF×MA 取数】向 memory-agent（MA）取**只读**读数：自动化上下文／自动化机会／成员习惯，"
         "分析模板类取数（模板列表／导出洞察／按模板跑分析），"
         "数据面读数（数据覆盖 get_data_coverage／数据质量 get_data_quality／行为预测 "
-        "get_behavior_prediction／候选规则 list_candidate_rules／规则召回审计 audit_rule_recall）。"
+        "get_behavior_prediction／候选规则 list_candidate_rules／规则召回审计 audit_rule_recall／"
+        "设备用量 get_device_usage／成员名册 list_members）。"
         "**只读**——写向（报告自动化结果）不经此工具，走 IR 的 `do` + 授权闸。"
         "参数：action(str 必填，只读动作逐字：route_question/list_analysis_templates/"
         "export_insight/run_analysis_template/get_automation_context/"
         "get_automation_opportunities/get_member_habits/get_data_coverage/get_data_quality/"
-        "get_behavior_prediction/list_candidate_rules/audit_rule_recall)、"
+        "get_behavior_prediction/list_candidate_rules/audit_rule_recall/"
+        "get_device_usage/list_members)、"
         "params(object 可选，键名必须与该 action 的入参名单逐字一致，名单外的键拒收)、"
         "entity_id(str 可选，把 entities[] 里那一枚实体的标量挑到 data.entity，不转给 MA)。"
         "返回与适配器同形：{success, data, error}。",
@@ -1470,7 +1472,8 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
                                    "export_insight / run_analysis_template / get_automation_context / "
                                    "get_automation_opportunities / get_member_habits / "
                                    "get_data_coverage / get_data_quality / get_behavior_prediction / "
-                                   "list_candidate_rules / audit_rule_recall",
+                                   "list_candidate_rules / audit_rule_recall / "
+                                   "get_device_usage / list_members",
                 },
                 "params": {
                     "type": "object",
