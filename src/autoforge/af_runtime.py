@@ -42,6 +42,7 @@ from .af_audit import (
     AuditLog,
 )
 from .af_bus import ACCEPTED, BusEvent, EventBus
+from .af_change_log import ChangeLedger
 from .af_conf import ConfidenceStore
 from .af_executor import NodeExecutor
 from . import af_mqtt_bridge as _bridge
@@ -89,9 +90,14 @@ class Runtime:
         self._exec_stats: dict[str, dict[str, int]] = {}
         self.instances.on_spawn = self._on_spawn
         self.instances.on_terminal = self._on_terminal
+        # AF-839（2026-12-01）：近窗「谁改的」留痕——`publish` 喂事件、`_do` 记 AF 自派发，
+        # `ask.preconditions` 在出声前查它（判据源取证见 `af_change_log.py` 模块头）。
+        # 与 executor 共用**同一个实例**：两处写入必须同源，否则「AF 关的」会被当成人关的。
+        self.change_ledger = ChangeLedger(clock=self.clock)
         self.executor = NodeExecutor(
             self.instances, self.adapters, self.clock, self.audit,
             states=self.states, conf=self.conf, bus=self.bus,
+            change_ledger=self.change_ledger,
         )
         self.scheduler = Scheduler(
             graph=self.graph,
@@ -408,6 +414,12 @@ class Runtime:
         outcome = self.bus.publish(event)
         if outcome != ACCEPTED:
             return []
+        # AF-839：先记「这次状态变化是谁触发的」，再交给调度器——ask 的前置条件就在
+        # 本次事件派发出来的实例里查它，顺序反了就会查到「还没记上」的空账。
+        try:
+            self.change_ledger.observe_event(event)
+        except Exception as exc:  # noqa: BLE001 —— 留痕坏了⛔ 不许吞掉事件派发
+            logger.warning("CHANGE_LEDGER_OBSERVE_FAILED 近窗留痕写入失败：%r", exc)
         return self.scheduler.handle_event(event)
 
     def emit(

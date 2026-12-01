@@ -396,6 +396,21 @@ def _strip_indent(line: str) -> str:
     return line.lstrip()
 
 
+def _precondition_text(spec: Any) -> str:
+    """AF-839：`ask.preconditions` 一条的中文叙述（形状不合法时原样报，⛔ 不炸渲染器）。"""
+    if not isinstance(spec, Mapping):
+        return f"前置条件（形状非法：{type(spec).__name__}）"
+    kind = str(spec.get("kind") or "")
+    entity = str(spec.get("entity_id") or "?")
+    if kind == "no_external_change":
+        state = str(spec.get("state") or "?")
+        within = _duration_text(spec.get("within") or "10m", default="10m")
+        return f"前置：{within}内 {entity} 不是被人工/外部置为 {state}"
+    if kind == "numeric_above":
+        return f"前置：{entity} 读数需大于 {spec.get('value')}"
+    return f"前置条件（未知类型 {kind or '∅'}）"
+
+
 def _duration_text(value: Any, *, default: str = "0s") -> str:
     """渲染用的时长文案；**字面量不合法时原样显示**，⛔ 不把渲染器炸掉（AF-786）。
 
@@ -459,6 +474,10 @@ def _node_text_base(auto: Automation, node: Node) -> str:
             bits.append(f"在 {node.room} 应答")
         if node.timeout:
             bits.append(f"超时 {_duration_text(node.timeout)}")
+        # AF-839（2026-12-01）：前置条件进自然语言——不然「问之前还查了什么」在描述面
+        # 完全看不见，读图的人会以为只要条件成立就会问。
+        for spec in node.preconditions or ():
+            bits.append(_precondition_text(spec))
         suffix = f"（{('，'.join(bits))}）" if bits else ""
         return f"询问：“{node.prompt}”{suffix}"
     if node.kind == "wait":

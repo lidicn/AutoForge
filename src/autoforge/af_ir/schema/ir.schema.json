@@ -37,6 +37,24 @@
     "meta": { "type": "object" }
   },
   "$defs": {
+    "precondition": {
+      "description": "AF-839（2026-12-01）ask 节点的**运行期**前置条件：问之前先判「该不该问」。与 if 的 expr（编译期纯函数）分开——这些条件读运行期近窗事实。kind=no_external_change：窗口内该实体最近一次变成 state 若是人工/外部（HA 用户调用或小爱口令）⇒ 不问；AF 自派发与设备侧推送照常问。kind=numeric_above：该实体当前读数必须 > value，读不出/不超阈值 ⇒ 不问。判据源见 af_change_log.py 头部取证。",
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["no_external_change", "numeric_above"] },
+        "entity_id": { "type": "string" },
+        "state": { "type": "string", "description": "no_external_change：要盯的目标态（如 off）" },
+        "within": { "type": "string", "description": "no_external_change：回看窗口（时长串，默认 10m）" },
+        "voice_keywords": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "no_external_change：小爱对话文本里命中任一关键词才算「人工语音关」的证据（如 [\"净化器\"]）；空＝不采用语音证据"
+        },
+        "value": { "type": "number", "description": "numeric_above：阈值（读数必须严格大于它）" }
+      }
+    },
     "ask_spec": {
       "description": "v2 M3 结构化 Ask 规格：kind 枚举校验（choice/entity/time_range/threshold/text），运行时携带控件元数据，收敛纪律由运行时强制。prompt 不在此处——它是 ask 节点的节点级字段（schema 已强制必填），由 Node.from_dict 投影进 AskSpec，避免两处真相。",
       "type": "object",
@@ -103,6 +121,11 @@
         "session": { "enum": ["room", "device", "user", "global"], "default": "room" },
         "room": { "type": "string" },
         "timeout": { "type": "string" },
+        "preconditions": {
+          "type": "array",
+          "description": "AF-839：ask 的运行期前置条件（问之前先判该不该问）。任一条不满足 ⇒ 本次不问、静默收尾（实例 trace＋INSTANCE_NO_ACTION 留痕）。",
+          "items": { "$ref": "#/$defs/precondition" }
+        },
         "ask": { "$ref": "#/$defs/ask_spec", "description": "v2 M3 结构化 Ask：ask 节点的一等公民结构化挂起规格" },
 
         "duration": { "type": "string" },

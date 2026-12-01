@@ -130,6 +130,36 @@ BOUNDED_CACHES: list[dict[str, str]] = [
         "trim": "_trim_service_registry_cache",
         "test": "tests/unit/test_af835_service_registry_gate_20261130.py::test_t9_registry_cache_is_capped_and_expired_without_reads",
     },
+    {
+        # AF-839（2026-12-01）：问询前置条件的**近窗「谁改的」留痕**。三条 deque 都钉了
+        # `deque(maxlen=DEFAULT_CAPACITY)` 硬上限，写侧 `_prune()` 按
+        # `DEFAULT_RETENTION_S` 回收；读点就是 `last_change_to`/`classify`（同方法族），
+        # 纯写不读的到期腿由判据钉住。
+        "module": "af_change_log",
+        "attr": "ChangeLedger._changes",
+        "cap": "DEFAULT_CAPACITY",
+        "ttl": "DEFAULT_RETENTION_S",
+        "trim": "_prune",
+        "test": "tests/unit/test_af839_ask_semantics_gate_20261201.py::test_t15b_ledger_trims_without_reads",
+    },
+    {
+        # AF-839：AF 自派发留痕（与 `_changes` 同族，只写不读的到期腿同样由判据钉住）。
+        "module": "af_change_log",
+        "attr": "ChangeLedger._dispatches",
+        "cap": "DEFAULT_CAPACITY",
+        "ttl": "DEFAULT_RETENTION_S",
+        "trim": "_prune",
+        "test": "tests/unit/test_af839_ask_semantics_gate_20261201.py::test_t15b_ledger_trims_without_reads",
+    },
+    {
+        # AF-839：小爱对话文本留痕（只用于人工语音的证据，同族两条腿）。
+        "module": "af_change_log",
+        "attr": "ChangeLedger._voices",
+        "cap": "DEFAULT_CAPACITY",
+        "ttl": "DEFAULT_RETENTION_S",
+        "trim": "_prune",
+        "test": "tests/unit/test_af839_ask_semantics_gate_20261201.py::test_t15b_ledger_trims_without_reads",
+    },
 ]
 
 FIXED_KEY_CACHES: list[dict[str, str]] = [

@@ -324,6 +324,15 @@ def parse_ha_event(event_type: str, data_str: str, sse_id: str = "") -> BusEvent
     state = new_state.get("state")
     if state is None:
         return None
+    # AF-839（2026-12-01）：HA 的 state 对象自带 `context {id,parent_id,user_id}`（`/api/states`
+    # 与 `/api/stream` 同形）。带 `user_id` ⇒ 这次变化由**经 HA 的令牌调用**引起（人工 UI／
+    # 第三方自动化）；空 ⇒ 设备侧推送（小爱／米家／物理按键／设备自停）。AF 自己的长期令牌
+    # 也归真人账号，**分不开 AF 与人工**——那一层由 `af_change_log.ChangeLedger` 用 AF 自派发
+    # 留痕补上。⛔ 这里只做「原样带上来」，不在此做任何判断。
+    context = new_state.get("context")
+    context_user_id = ""
+    if isinstance(context, dict):
+        context_user_id = str(context.get("user_id") or "")
     return BusEvent.of(
         entity_id,
         str(state),
@@ -331,6 +340,7 @@ def parse_ha_event(event_type: str, data_str: str, sse_id: str = "") -> BusEvent
         source="ha",
         last_changed=new_state.get("last_changed"),
         attributes=new_state.get("attributes", {}) or {},
+        context_user_id=context_user_id,
     )
 
 

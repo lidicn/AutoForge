@@ -255,9 +255,20 @@ class NodeExecutor:
     #: 由 Runtime 注入 `RuntimeFacts.record_ask_answer`；未注入时零副作用（单测隔离）。
     #: ⛔ 记账失败绝不影响应答消费本身（与 `runtime_facts` 同一条纪律）。
     ask_answer_recorder: Any | None = None
+    #: AF-839（2026-12-01）：近窗「谁改的」留痕（`af_change_log.ChangeLedger`）。
+    #: 两处用它：① `_do` 成功下发后记一笔 AF 自派发；② `ask` 节点的
+    #: `preconditions` 里 `no_external_change` 查「这次 off 是不是人关的」。
+    #: 由 Runtime 注入**同一个实例**（与 `publish` 喂事件的那份同源）；未注入时
+    #: `__post_init__` 自建一份——纯单测/无 Runtime 的构造也能跑出确定语义（只是看不到
+    #: 外部事件，等于「没有人工痕迹」，与旧行为同向）。
+    change_ledger: Any | None = None
 
     def __post_init__(self) -> None:
         self.pending_asks: dict[str, AskSession] = {}
+        if self.change_ledger is None:
+            from .af_change_log import ChangeLedger
+
+            self.change_ledger = ChangeLedger(clock=self.clock)
 
     # ─────────────────────────────────────────────────────────────────
     # 主循环
@@ -366,6 +377,14 @@ class NodeExecutor:
                 return instance
 
             if node.kind in ("ask", "wait"):
+                # AF-839（2026-12-01）：问之前先判「该不该问」——前置条件不满足就**不问**，
+                # 静默收尾（⛔ 不出声、⛔ 不走 no/default 边：那两条会播「好的，不打开」，
+                # 主人根本没回答过，等于替他答了）。留痕：trace ＋ INSTANCE_NO_ACTION。
+                if node.kind == "ask" and node.preconditions:
+                    why = self._ask_preconditions(instance, node)
+                    if why:
+                        self._skip_ask_by_precondition(instance, node, why)
+                        return instance
                 self._suspend(instance, node)
                 return instance
 
@@ -1266,6 +1285,11 @@ class NodeExecutor:
         if result.success:
             # 一次真实动作落地 → 视为新一轮交互上下文，连问计数清零
             instance.ctx.context["_ask_rounds"] = 0
+            # AF-839（2026-12-01）：AF 自己的下发要留痕——问询前置条件靠它把「AF 关的」
+            # 与「人关的」分开（HA 侧两者同为带 user_id 的 call_service，⛔ 分不开，见
+            # `af_change_log.py` 头部取证）。只记**写实体**的动作，`device:`/`area:`
+            # 伪目标没有实体身份，跳过（⛔ 不编一个假 entity_id）。
+            self._note_af_dispatch(node)
             # AF-746b（v1.28.6）：声明了 `readback` 的 do，成功后**登记**一次回读（⛔ 不阻塞本段）。
             spec = self._readback_spec(node)
             if spec:
@@ -1511,6 +1535,106 @@ class NodeExecutor:
             )
         )
         self._fail(instance, f"收敛纪律违反：{reason}")
+
+    # ── AF-839（2026-12-01）：ask 的运行期前置条件 ─────────────────────
+    def _ask_preconditions(self, instance: Instance, node: Node) -> str:
+        """逐条求 `ask.preconditions`；返回空串＝全过，非空＝拦下原因（调用方据此静默收尾）。
+
+        卡面口径（`docs/任务卡_AF839_净化器问询语义补强_20261201.md` §一/§二）：
+
+        - `no_external_change`：窗口内该实体最近一次变成 `state` 若是**人工/外部**
+          （`ha_user`——经 HA 的令牌调用；`voice`——小爱口令文本命中关键词）⇒ 拦；
+          `af`（AF 自己关的）与 `device`（设备侧推送/自停）⇒ 放行。判据源取证见
+          `af_change_log.py` 模块头（HA recorder 实读：AF 的长期令牌与真人同 user_id，
+          故「AF vs 人工」只能靠 AF 自派发留痕；小爱手动关在 HA 面上与设备自适应同形，
+          靠小爱对话实体区分）。
+        - `numeric_above`：该实体当前读数必须**严格大于** `value`；读不出／不是数 ⇒ 拦
+          （fail-closed：证不出「空气脏」就别问）。
+        - 未知 kind／形状坏 ⇒ 拦（fail-closed）——⛔ 不许静默放行成「照旧问」。
+
+        ⛔ 任何异常都不许穿出：前置条件求值炸了只该「这次不问」，不该毁掉整次 tick。
+        """
+        from .af_time import parse_duration
+
+        for index, spec in enumerate(node.preconditions or ()):
+            try:
+                if not isinstance(spec, dict):
+                    return f"preconditions[{index}] 不是对象（{type(spec).__name__}）"
+                kind = str(spec.get("kind") or "").strip()
+                if kind == "no_external_change":
+                    entity_id = str(spec.get("entity_id") or "").strip()
+                    state = str(spec.get("state") or "").strip()
+                    if not entity_id or not state:
+                        return f"preconditions[{index}] no_external_change 缺 entity_id/state"
+                    within = parse_duration(str(spec.get("within") or "10m"))
+                    keywords = tuple(
+                        str(k) for k in (spec.get("voice_keywords") or ()) if str(k).strip()
+                    )
+                    hit = self.change_ledger.manual_change(
+                        entity_id, state, within_s=within, voice_keywords=keywords
+                    )
+                    if hit is not None:
+                        source, record = hit
+                        return (
+                            f"{entity_id} 在 {int(within)}s 内被人工/外部置为 {state}"
+                            f"（source={source} at={record.wall_iso or 'n/a'}）"
+                        )
+                elif kind == "numeric_above":
+                    entity_id = str(spec.get("entity_id") or "").strip()
+                    if not entity_id:
+                        return f"preconditions[{index}] numeric_above 缺 entity_id"
+                    threshold = float(spec.get("value"))
+                    if self.states is None:
+                        return f"preconditions[{index}] numeric_above 没有状态源可读"
+                    raw = self.states.snapshot([entity_id]).get(entity_id)
+                    try:
+                        actual = float(str(raw))
+                    except (TypeError, ValueError):
+                        return f"{entity_id} 读数不可解析（{raw!r}）⇒ 证不出超阈值"
+                    if actual <= threshold:
+                        return f"{entity_id}={actual:g} 未超阈值 {threshold:g}"
+                else:
+                    return f"preconditions[{index}] 未知 kind={kind!r}"
+            except Exception as exc:  # noqa: BLE001 —— 求值失败＝这次不问（fail-closed）
+                return f"preconditions[{index}] 求值失败：{type(exc).__name__}: {exc}"
+        return ""
+
+    def _skip_ask_by_precondition(self, instance: Instance, node: Node, why: str) -> None:
+        """前置条件不满足 ⇒ 不问、静默收尾，但**必须留痕**（⛔ 不静默消失）。
+
+        留两处：① 实例 trace（随实例持久化，盘上可查「为什么没问」）；② watch.log 一行
+        WARNING。终止走 `_terminate`：图里有 `do` 而一次动作都没下发时，它自己会落
+        `INSTANCE_NO_ACTION`——本卡的「没问」因此与「跑了但什么都没做」同一账，⛔ 不另开码。
+        """
+        instance.trace(node.id, note=f"ask skipped by precondition: {why}")
+        logger.warning(
+            "ASK_PRECONDITION_SKIPPED auto=%s inst=%s node=%s reason=%s",
+            instance.automation.id, instance.instance_id, node.id, why,
+        )
+        self._terminate(instance)
+
+    def _note_af_dispatch(self, node: Node) -> None:
+        """AF-839：把本次成功下发的「写实体 → 目标态」记进近窗留痕。
+
+        ⛔ 只认真实实体：`device:`/`area:` 是待 HA 展开的伪目标（`Node.target_entities`
+        的既有形状），它们没有实体身份，记进去只会污染对关联。
+        ⛔ 目标态表外的动作记空态：查询侧按「同实体」对关联，仍能把「AF 动过它」认出来。
+        """
+        from .af_change_log import target_state_of
+
+        ledger = self.change_ledger
+        if ledger is None:
+            return
+        state = target_state_of(node.action or "")
+        for entity_id in sorted(node.target_entities()):
+            if entity_id.startswith(("device:", "area:")):
+                continue
+            try:
+                ledger.note_af_dispatch(entity_id, state)
+            except Exception:  # noqa: BLE001 —— 留痕失败⛔ 不许改动作结果
+                logger.warning(
+                    "AF_DISPATCH_NOTE_FAILED 派发留痕写入失败（不影响动作） entity=%s", entity_id
+                )
 
     def _suspend(self, instance: Instance, node: Node) -> None:
         # 先判后挂：违约直接 failed，不留"已挂起又 failed"的脏状态

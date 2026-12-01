@@ -75,6 +75,10 @@ class _PendingFor:
     started_at: float
     duration: float
     event: BusEvent | None = None
+    #: AF-839（2026-12-01）：入口触发本身（group 形状要用它复查「整组条件是否仍成立」）。
+    #: 旧实现只拿 `entity_id`/`to` 复查单条状态，group-and 入口的 `to` 恒 None ⇒
+    #: `_still_holds` 恒 False ⇒ **`for` 在 group 入口上永远不生效**（卡面 §三「缺则补」）。
+    trigger: Any | None = None
 
 
 @dataclass
@@ -494,8 +498,17 @@ class Scheduler:
         （实体被删除/重命名时），冒泡会拖垮整次 tick。此处把快照获取
         一并纳入异常捕获，实体不可见时保守判为「不成立」。
         """
-        if pending.to is None:
+        if pending.to is None and pending.trigger is None:
             return False
+        # AF-839（2026-12-01）：group 入口的 `for`——复查**整组条件**当前是否仍成立。
+        # 旧口径只看 `pending.to`（单条状态的目标态），而 group-and 入口没有单个 `to`
+        # ⇒ 恒 False ⇒ 「条件持续 N 分钟才触发」在 group 形状上从未生效。
+        # ⛔ 仍然 fail-closed：求值抛错按「不成立」处理（与下面的 except 同向）。
+        if pending.trigger is not None and getattr(pending.trigger, "type", "") == "group":
+            try:
+                return self._group_currently_met(pending.trigger)
+            except Exception:  # noqa: BLE001
+                return False
         try:
             snapshot = self.states.snapshot([pending.entity_id])
             return snapshot.get(pending.entity_id) == pending.to
@@ -503,6 +516,31 @@ class Scheduler:
             return False
 
     def _update_pending(self, auto: Automation, node: Node, event: BusEvent, satisfied: bool) -> None:
+        trig = _normalize(node.trigger) if node.trigger else None
+        # AF-839（2026-12-01）：group 入口的 `for` 盯的是**整组条件**，不是某一个实体。
+        # 旧实现按 `event.entity_id` 各建一条 pending ⇒ 组里任一实体抖动只撤掉它自己那条，
+        # 别的实体的计时照跑 ⇒「条件持续 N 分钟」被同一组的无关变化偷跑掉。
+        # 所以 group 形状一律用**固定键**（entity_id 空）＋「任一子项不满足 ⇒ 撤整组」。
+        if trig is not None and trig.type == "group":
+            key = (auto.id, node.id, "")
+            if not satisfied:
+                for stale in [k for k in self._pending
+                              if k[0] == auto.id and k[1] == node.id]:
+                    self._pending.pop(stale, None)
+                return
+            if key in self._pending:
+                return
+            self._pending[key] = _PendingFor(
+                automation_id=auto.id,
+                node_id=node.id,
+                entity_id="",
+                to=None,
+                started_at=self.clock.monotonic(),
+                duration=parse_duration(node.for_ or "0s"),
+                event=event,
+                trigger=trig,
+            )
+            return
         key = (auto.id, node.id, event.entity_id)
         if not satisfied:
             self._pending.pop(key, None)  # 条件破坏 → 取消
@@ -517,6 +555,9 @@ class Scheduler:
             started_at=self.clock.monotonic(),
             duration=parse_duration(node.for_ or "0s"),
             event=event,
+            # AF-839：把「入口触发」整份存下来——group 形状到期时要复查整组，
+            # 只留 `to` 会让 group-and 入口的 for 恒判「不成立」。
+            trigger=_normalize(node.trigger) if node.trigger else None,
         )
 
     def _auto_currently_met(self, auto: Automation) -> bool | None:

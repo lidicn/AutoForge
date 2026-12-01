@@ -100,7 +100,7 @@ CHECKS: dict[str, str] = {
     "ASK_AT_RUNTIME": "IR 含 ask 节点：运行期挂起等待回答，需豆包管家（DB）对接 TTS/语音或 WebUI 应答",
     # ── v1.14.22 假绿三族收口（审计 AF-123/124/125）──
     "TIME_AT_INVALID": "time 触发的 at 字段不是 HH:MM——秒格式/sunrise/sunset/25:00 这类值 build 照样 ok 是假绿（运行期 matches_at 只认 HH:MM）",
-    "FOR_WITHOUT_TO": "`for` 持续条件挂在**没有 to 的入口**上（group 型或变化型 state）——运行期 `_still_holds` 只能 fail-closed，条件是死的",
+    "FOR_WITHOUT_TO": "`for` 持续条件挂在**不可复查的入口**上（group or／变化型 state／event-time-sun）——运行期 `_still_holds` 只能 fail-closed，条件是死的（AF-839 起 group and＋state+to 子树支持 for）",
     "DURATION_INVALID": "`for`／`wait` 的时长字面量过不了运行期同一份 `af_time.parse_duration`（负值／`-00:10:00`／非数字／空壳）——build 绿，运行期要么整轮事件分发抛穿、要么该节点静默软失效",
     "SERVICE_UNKNOWN": "do 动作的服务名在该域不存在（turn_onnn）——build/sim 双绿但真机必 404",
     "ENTITY_CHECK_DEGRADED": "设备目录为空，实体存在性校验静默跳过（entity_check=skipped 但零诊断）——假绿通道",
@@ -170,7 +170,7 @@ CODE_HINT: dict[str, str] = {
                           "并接收语音/文本回答，再 POST /api/sessions/{id}/answer 恢复实例。"
                           "确认 DB 已对接此房间（room 字段）；未对接时实例会走 on_timeout 静默兜底。",
     "TIME_AT_INVALID": "at 只能写 HH:MM（00-23:00-59）；日落日出请用 `type: \"sun\"` 触发器，别塞进 time.at。",
-    "FOR_WITHOUT_TO": "给这条入口补显式 `to`（state 型写目标态），或把 `for` 挪到带 `to` 的入口；group 型入口不能挂 `for`。",
+    "FOR_WITHOUT_TO": "给这条入口补显式 `to`（state 型写目标态），或把 `for` 挪到带 `to` 的入口；group 型入口只有「全部子树都是 state+to 的 group and」才支持 `for`。",
     "DURATION_INVALID": "把时长改成非负、能被 `parse_duration` 解析的形态：`10m`／`90s`／`2h`／`1d`／纯数字秒／HA 原生 `00:10:00`／ISO `PT5S`。⛔ 负值不是「反向等待」的写法，运行期一律 fail-closed 抛错。",
     "SERVICE_UNKNOWN": "服务名打错（turn_onnn）；该域合法服务用 af_resolve_entity 查 services 清单。",
     "ENTITY_CHECK_DEGRADED": "先 af_catalog 刷新设备目录再 build——空目录时幽灵实体检测不到，这条 ok 不可信。",
@@ -1027,14 +1027,20 @@ class StaticScanner:
                 )
 
     def _check_for_target(self, auto: Automation, out: ScanResult) -> None:
-        """AF-780（2026-11-14）：`for` 持续条件必须挂在**带 `to` 的入口**上。
+        """AF-780（2026-11-14）：`for` 持续条件必须挂在**可复查的入口**上。
 
-        运行期口径（`Scheduler._still_holds`）：`pending.to is None` ⇒ 直接 `False`
-        （fail-closed，P1-7 明写"无明确目标态的 for 条件不可靠"）。而 `node.trigger.to`
-        只有**单条 state 触发器**才可能有值：
-        - `group` 型入口（and/or）没有 `to` 字段 ⇒ 挂 `for` 后条件恒不成立；
-        - 变化型 state（既不写 `to` 也不写 `from`）同样没有目标态；
-        ⇒ 这两种写法 build 全绿、真机上"等 10 分钟再动"永远不执行。这里在编译期拦下。
+        运行期口径（`Scheduler._still_holds`）：不在「单条带 `to` 的 state」或
+        「全部子项都是带 `to` 的 state 的 group-and」之列 ⇒ 直接 `False`
+        （fail-closed，P1-7 明写"无明确目标态的 for 条件不可靠"）：
+        - `group or` 入口没有唯一的"条件成立"含义 ⇒ 挂 `for` 后后果不明；
+        - 变化型 state（既不写 `to` 也不写 `from`）没有目标态；
+        - event/time/sun 入口本来就只按边沿匹配，没有"持续成立"可言；
+        ⇒ 这几种写法 build 全绿、真机上"等 10 分钟再动"永远不执行。这里在编译期拦下。
+
+        AF-839（2026-12-01）：**`group and` 入口现在支持 `for`**（运行期 `_still_holds`
+        对 group 入口复查整组条件）——前提是它的每个叶子都是「带 `to` 的 state」。
+        卡面 §三要的「条件持续 N 分钟才触发」正是这个形状（占用∧灯∧净化器三条件），
+        所以这里不能再把 group 一律拦死。
         """
         for node in auto.entry_nodes():
             if not node.for_:
@@ -1042,19 +1048,36 @@ class StaticScanner:
             trig = getattr(node, "trigger", None)
             ttype = str(getattr(trig, "type", "") or "")
             to = getattr(trig, "to", None)
-            if ttype == "group" or (ttype == "state" and not to):
-                out.diagnostics.append(
-                    Diagnostic(
-                        "FOR_WITHOUT_TO",
-                        ERROR,
-                        f"节点 {node.id} 的入口触发（type={ttype or '∅'}）没有 `to`，"
-                        f"却挂了 for={node.for_!r}——运行期 `_still_holds` 对无目标态的持续"
-                        f"条件只能 fail-closed，这段等待永远不会成立"
-                        f"（给 state 入口补 to，或把 for 挪到带 to 的入口）",
-                        auto.id,
-                        node.id,
-                    )
+            if self._for_holdable(trig, 0):
+                continue
+            out.diagnostics.append(
+                Diagnostic(
+                    "FOR_WITHOUT_TO",
+                    ERROR,
+                    f"节点 {node.id} 的入口触发（type={ttype or '∅'}）没有可复查的目标态，"
+                    f"却挂了 for={node.for_!r}——运行期 `_still_holds` 对这类持续条件只能 "
+                    f"fail-closed，这段等待永远不会成立"
+                    f"（改成 state 入口带 to，或用全部子树都是 state+to 的 group and）",
+                    auto.id,
+                    node.id,
                 )
+            )
+
+    def _for_holdable(self, trig: Any, depth: int) -> bool:
+        """`for` 能在运行期被复查吗：state+to，或全子树都是 state+to 的 group-and。"""
+        if depth > 8:  # 与 Trigger 的深度预算同向；超深按不可复查处理（fail-closed）
+            return False
+        ttype = str(getattr(trig, "type", "") or "")
+        if ttype == "group":
+            if str(getattr(trig, "op", "") or "") != "and":
+                return False
+            sources = list(getattr(trig, "sources", ()) or ())
+            return bool(sources) and all(self._for_holdable(s, depth + 1) for s in sources)
+        if ttype != "state":
+            return False
+        if getattr(trig, "from_", None) is not None:
+            return False
+        return getattr(trig, "to", None) is not None
 
     # AF-786（2026-11-14）：时长字面量进构建闸——**闸门口径就是运行期的那个解析器本身**。
     #

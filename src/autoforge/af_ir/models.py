@@ -461,6 +461,11 @@ class Node:
     session: str = "room"
     room: str | None = None
     timeout: str | None = None
+    # AF-839（2026-12-01）：ask 的**运行期前置条件**——问之前先查「该不该问」。
+    # 与 `if`（编译期表达式、纯函数）分开：这些条件要读运行期近窗事实（谁改的设备、
+    # 设备的当前读数），表达式面没有这条路。条目形状见 ir.schema.json `precondition`；
+    # 判据与失败口径见 `af_executor.NodeExecutor._ask_preconditions`。
+    preconditions: tuple[dict[str, Any], ...] = ()
     # IR 字段名为 `ask`；类型名 AskSpec 只出现在定义里
     ask: "AskSpec | None" = None
     # wait
@@ -508,6 +513,7 @@ class Node:
             session=data.get("session", "room"),
             room=data.get("room"),
             timeout=data.get("timeout"),
+            preconditions=tuple(data.get("preconditions") or ()),
             ask=AskSpec.from_dict(data["ask"], prompt=data.get("prompt", "")) if data.get("ask") else None,
             duration=data.get("duration"),
             var=data.get("var"),
