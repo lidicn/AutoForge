@@ -71,7 +71,10 @@ _L1_DOMAINS = frozenset(
 #: 播不播仍由 DB 侧 Sentinel 闸门判（契约 §1.3），与 HA 的 `notify` 同形。
 #: `ma`（AF 向 memory-agent 取数）同样落 L0：四条动作全是只读取数，一个执行器都不碰。
 #: 留在未知档会被保守判成 L2 ⇒ 每条播报都要配 canary，`do inbox inbox.speak` 连编译都过不去。
-_L0_DOMAINS = frozenset({"notify", "persistent_notification", "logbook", "inbox", "ma"})
+#: `af`（AF 自己的只读取数族，AF-841）落 L0：`af.get_entity_history` 只查 HA recorder，
+#: 不写任何设备、不产生执行事件、不吃 grant。留在未知档会被保守判成 L2 ⇒ 每条带数据节点的
+#: 问询 IR 都要配 canary＋人工确认，编译都过不去（与 inbox/ma 同一档位理由）。
+_L0_DOMAINS = frozenset({"notify", "persistent_notification", "logbook", "inbox", "ma", "af"})
 
 _DESTRUCTIVE_KEYWORDS = ("delete", "remove", "purge", "wipe", "format", "reset", "drop")
 

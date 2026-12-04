@@ -719,8 +719,13 @@ def test_real_repo_measurements_are_pinned():
     # 回收 ⇒ 一性同源，进 BOUNDED_CACHES 第 8/9/10 项（cap/ttl/trim 三腿＋
     # `tests/unit/test_af839_ask_semantics_gate_20261201.py::test_t15b_ledger_trims_without_reads`）。
     # ⛔ 基线名单一个数字没动（新增即注册，不进基线）。
+    # 146 → 147（2026-12-04 AF-841 批）：`af_adapters.af.AfAdapter.intents`（`adapter:"af"`
+    # 只读取数族的 dry_run 意图环形清单，唯一写入口 `call()` 按 32 条裁头）⇒ 就地豁免带理由，
+    # ⛔ 不进 BOUNDED_CACHES（dry_run 记的就是「本会查什么」，没有诚实的 TTL 腿）；封顶腿是
+    # `tests/unit/test_af841_ask_interp_gate_20261205.py::test_t10e_dry_run_intent_ring_is_capped`。
+    # ⛔ 基线名单一个数字没动（新增即豁免，不进基线）。
     assert len(bounded) == 10 and len(fixed) == 3
-    assert len(containers) == 146 and len(gate.BASELINE) == 113
+    assert len(containers) == 147 and len(gate.BASELINE) == 113
 
     registered = {gate._registry_key(e["module"], e["attr"]) for e in bounded}
     assert registered <= containers, "注册表指向的容器扫不到：那条登记是给空气盖章"

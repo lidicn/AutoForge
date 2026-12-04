@@ -26,6 +26,7 @@ except Exception:  # pragma: no cover - 旧版/未装
 logger = logging.getLogger("autoforge.runtime")
 
 from .af_adapters import (
+    AfAdapter,
     HAAdapter,
     HTTPAdapter,
     InboxAdapter,
@@ -638,6 +639,10 @@ def build_runtime(
     # ⛔ 不内置凭据；LAN 内无鉴权）。空串时 `call()` 显式拒发并留痕，⛔ 不猜、⛔ 不静默 dry_run。
     # 与 inbox/ma 同一收口点：四面（CLI/HTTP/MCP/仿真）都从这里拿，没有"某一面接不到 tv"的分裂。
     registry.register(TvAdapter(endpoint=tv_endpoint, dry_run=dry_run))
+    # AF 只读取数族（AF-841 动态播报桥的数据源）：`do adapter:"af" action:"get_entity_history"`。
+    # 只查 HA recorder、不写设备、不吃 grant；失败按事实降级（⛔ 不把问询打死）。
+    # 与 inbox/ma/tv 同一收口点：四面（CLI/HTTP/MCP/仿真）都从这里拿。
+    registry.register(AfAdapter(dry_run=dry_run, now=clock.now))
 
     return Runtime(
         graph=graph,

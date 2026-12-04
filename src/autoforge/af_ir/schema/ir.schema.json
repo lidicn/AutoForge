@@ -107,6 +107,10 @@
         },
         "atomic": { "type": "boolean", "default": false },
         "result_var": { "type": "string" },
+        "result": {
+          "type": "string",
+          "description": "AF-841（2026-12-04）：`result_var` 的别名（DSL／卡面上的写法 `result hist`）。两者同给时以 `result_var` 为准；执行器把本次 do 的结果写进 `vars.<名字>`。`adapter:\"af\"` 的数据节点写的是**回执 payload 本身**（如 `vars.hist.duration.active_human`），其它适配器写 `{success,data,error}` 信封。"
+        },
         "requires_confirm": {
           "type": "boolean",
           "default": false,
@@ -118,6 +122,10 @@
         },
 
         "prompt": { "type": "string" },
+        "prompt_fallback": {
+          "type": "string",
+          "description": "AF-841（2026-12-04）：`prompt` 里 `{{vars.<变量>.<点路径>}}` 模板渲染失败时的降级文案。⛔ 自身不做插值；缺省空串 ⇒ 执行器抹掉占位符后用剩余静态文本，抹完为空则本次不问（trace 记 ASK_INTERP_DEGRADED）。模板层只认 `vars.*` 点路径，⛔ 不开表达式求值。"
+        },
         "session": { "enum": ["room", "device", "user", "global"], "default": "room" },
         "room": { "type": "string" },
         "timeout": { "type": "string" },

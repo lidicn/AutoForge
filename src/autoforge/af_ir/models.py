@@ -458,6 +458,10 @@ class Node:
     canary: dict[str, Any] | None = None
     # ask
     prompt: str = ""
+    #: AF-841（2026-12-04）：`prompt` 里 `{{vars.…}}` 模板渲染失败时的**降级文案**。
+    #: 缺省空串 ⇒ 由执行器把占位符抹掉、用剩余静态文本（⛔ 不念半截模板；抹完为空则本次
+    #: 不问并留 `ASK_INTERP_DEGRADED`）。⛔ fallback 自身**不做插值**（它是兜底，不是第二层模板）。
+    prompt_fallback: str = ""
     session: str = "room"
     room: str | None = None
     timeout: str | None = None
@@ -506,10 +510,13 @@ class Node:
             params=dict(data.get("params") or {}),
             effects=tuple(data.get("effects") or ()),
             atomic=bool(data.get("atomic", False)),
-            result_var=data.get("result_var"),
+            # AF-841：`result` 是 DSL／卡面上的写法，`result_var` 是 JSON 的规范键；
+            # 两者同给时以 `result_var` 为准（⛔ 不造第二份真源，只是收一个别名）。
+            result_var=data.get("result_var") or data.get("result"),
             requires_confirm=bool(data.get("requires_confirm", False)),
             canary=data.get("canary"),
             prompt=data.get("prompt", ""),
+            prompt_fallback=data.get("prompt_fallback", ""),
             session=data.get("session", "room"),
             room=data.get("room"),
             timeout=data.get("timeout"),
@@ -543,6 +550,12 @@ class Node:
         `device_id`/`area_id` 需服务端查 HA 展开，此处先标记为待展开（前缀 `device:`/`area:`）。
         """
         if self.kind != "do":
+            return set()
+        # AF-841：`adapter: "af"` 是**只读取数族**（get_entity_history 只查 recorder）。
+        # `params.entity_id` 对它是"查谁"，不是"写谁"——⛔ 不许被当成写目标进爆炸半径／
+        # ACL／grant 目标面（那会把一条只读数据节点判成写设备）。实体存在性由扫描器的
+        # `_check_entities` 另走 `params` 口径核对，不靠本方法。
+        if str(self.adapter or "").strip().lower() == "af":
             return set()
         result: set[str] = set()
 

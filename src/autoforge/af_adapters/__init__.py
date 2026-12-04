@@ -14,6 +14,7 @@ from .base import (
     classify_action,
     is_destructive,
 )
+from .af import AF_READ_ACTIONS, AfAdapter
 from .ha import DEFAULT_HA_URL, HAAdapter, HAStateProvider, HATransport
 from .http import HTTPAdapter, guarded_open, host_of
 from .inbox import InboxAdapter
@@ -45,4 +46,6 @@ __all__ = [
     "InboxAdapter",
     "MaAdapter",
     "TvAdapter",
+    "AF_READ_ACTIONS",
+    "AfAdapter",
 ]

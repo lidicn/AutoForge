@@ -81,11 +81,11 @@ _NODE_FIELDS: dict[str, tuple[str, ...]] = {
     # `speech_entity`＝模板读数的实体源（缺省用节点目标实体 ⇒ 读 `<实体>.temperature` 属性、再退状态值）。
     # 与 `announce`（静态文案）区分：模板支持传感器实时值插值；实体不可读回退静态（fail-closed）。
     "do": ("atomic", "confirm", "requires_confirm", "canary", "result", "emit", "name",
-           "speech_template", "speech_entity"),
-    "ask": ("room", "timeout", "session", "emit", "name", "ask"),
+           "speech_template", "speech_entity", "announce"),
+    "ask": ("room", "timeout", "session", "emit", "name", "ask", "prompt_fallback", "announce"),
     "wait": ("name", "emit"),
     "set": ("name", "emit"),
-    "pass": ("name", "emit"),
+    "pass": ("name", "emit", "announce"),
 }
 _EDGE_FIELDS = ("id", "label")
 _PRIMITIVES = _NODE_KINDS + ("edge",) + _OPTION_KEYWORDS
@@ -339,6 +339,10 @@ def _parse_node(kind: str, tokens: list[str], lineno: int) -> dict[str, Any]:
                 # D11：模板读数的实体源（缺省用节点目标实体）
                 i += 1
                 data["speech_entity"] = _str(take("speech_entity 实体 id"))
+            elif tok == "announce":
+                # AF-841：do 节点下发前的那声播报（pass 节点的同类文案见下方 pass 段）
+                i += 1
+                data["announce"] = _str(take("announce 文案"))
             else:
                 raise SpecError(
                     f"第 {lineno} 行：do 节点多余 token {tok!r}",
@@ -355,6 +359,14 @@ def _parse_node(kind: str, tokens: list[str], lineno: int) -> dict[str, Any]:
             elif tok == "ask":  # v2 M3 结构化 Ask 规格（内联 JSON，IR 字段名为 ask）
                 i += 1
                 data["ask"] = _json(take("ask"))
+            elif tok == "prompt_fallback":
+                # AF-841：模板渲染失败时的降级文案（⛔ 自身不插值）
+                i += 1
+                data["prompt_fallback"] = _str(take("prompt_fallback 文案"))
+            elif tok == "announce":
+                # AF-841：ask 节点自己带的播报文案（走 emit 腿）
+                i += 1
+                data["announce"] = _str(take("announce 文案"))
             elif tok == "emit":  # v0.3.0 跨自动化事件·发布侧
                 i += 1
                 data["emit"] = _json(take("emit"))
@@ -383,7 +395,24 @@ def _parse_node(kind: str, tokens: list[str], lineno: int) -> dict[str, Any]:
             raise SpecError(f"第 {lineno} 行：set 节点期望 value 或 from，实际 {which!r}")
         maybe_name()
     elif kind == "pass":
-        maybe_name()
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "announce":
+                # AF-841：pass 节点的播报文案（模板 `{{vars.…}}` 在运行期插值）
+                i += 1
+                data["announce"] = _str(take("announce 文案"))
+            elif tok == "emit":
+                i += 1
+                data["emit"] = _json(take("emit"))
+            elif tok == "name":
+                i += 1
+                data["name"] = _str(take("name 值"))
+            else:
+                raise SpecError(
+                    f"第 {lineno} 行：pass 节点多余 token {tok!r}",
+                    code=E_UNKNOWN_FIELD,
+                    fix=_fix_for(tok, _NODE_FIELDS["pass"]),
+                )
 
     return data
 
@@ -517,6 +546,8 @@ def _render_node(node: Any) -> str:
             parts += ["speech_template", _dumps(raw["speech_template"])]
         if raw.get("speech_entity"):
             parts += ["speech_entity", _dumps(raw["speech_entity"])]
+        if raw.get("announce"):
+            parts += ["announce", _dumps(raw["announce"])]
     elif node.kind == "ask":
         parts.append(_dumps(raw.get("prompt", "")))
         for key in ("room", "timeout", "session"):
@@ -524,6 +555,11 @@ def _render_node(node: Any) -> str:
                 parts += [key, _dumps(raw[key])]
         if "ask" in raw:
             parts += ["ask", _dumps(raw["ask"])]
+        # AF-841：降级文案与自带播报必须能 render 回去（编辑器 round-trip 不断链）
+        if raw.get("prompt_fallback"):
+            parts += ["prompt_fallback", _dumps(raw["prompt_fallback"])]
+        if raw.get("announce"):
+            parts += ["announce", _dumps(raw["announce"])]
     elif node.kind == "wait":
         parts.append(_dumps(raw["duration"]))
     elif node.kind == "set":
@@ -533,7 +569,8 @@ def _render_node(node: Any) -> str:
         elif "value" in raw:
             parts += ["value", _dumps(raw["value"])]
     elif node.kind == "pass":
-        pass
+        if raw.get("announce"):
+            parts += ["announce", _dumps(raw["announce"])]
     else:  # pragma: no cover - 7 种节点已全覆盖
         raise SpecError(f"未知节点类型：{node.kind}")
 

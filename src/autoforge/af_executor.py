@@ -1005,7 +1005,8 @@ class NodeExecutor:
                     node_id=node.id,
                     room=node.room,
                     created_at=self.clock.monotonic(),
-                    prompt=node.prompt,
+                    # AF-841：重挂会话用同一份插值口径（重启后 vars 已随实例恢复）。
+                    prompt=self._ask_prompt_text(instance, node),
                     ask_spec=node.ask,
                 )
             else:
@@ -1264,11 +1265,18 @@ class NodeExecutor:
 
         # 结果只进 vars，不回写快照（IR §7.2）
         if node.result_var:
-            instance.ctx.vars[node.result_var] = {
-                "success": result.success,
-                "data": result.data,
-                "error": result.error,
-            }
+            if str(node.adapter or "").strip().lower() == "af":
+                # AF-841：`adapter:"af"` 是**只读取数族**——result 变量存的是**回执 payload
+                # 本身**（卡面「结构＝af_get_entity_history 回执同形」），这样模板可直接写
+                # `{{vars.hist.duration.active_human}}`。其它适配器保持 `{success,data,error}`
+                # 信封不变（那是既有契约，⛔ 本卡不动）。
+                instance.ctx.vars[node.result_var] = dict(result.data or {})
+            else:
+                instance.ctx.vars[node.result_var] = {
+                    "success": result.success,
+                    "data": result.data,
+                    "error": result.error,
+                }
 
         # T2（2026-11-04 climate.set_temperature 不生效）：**每次 do 下发结果留痕**。
         # 成功路径此前一条记录都没有（只有失败的 ACTION_FAILED 审计）⇒ 现场无法回答
@@ -1536,6 +1544,61 @@ class NodeExecutor:
         )
         self._fail(instance, f"收敛纪律违反：{reason}")
 
+    # ── AF-841（2026-12-04）：ask/pass 文案的运行期数据插值 ────────────
+    def _interp_text(
+        self,
+        instance: Instance,
+        node: Node,
+        raw: Any,
+        *,
+        fallback: str = "",
+        surface: str = "prompt",
+    ) -> str:
+        """把文案里的 `{{vars.…}}` 渲染成字符串；失败按卡面降级并留 `ASK_INTERP_DEGRADED`。
+
+        口径（卡面 §一.2）：
+
+        - 没有占位符 ⇒ **原样返回**（静态路径零开销，⛔ 不动既有行为）；
+        - 渲染成功 ⇒ 用渲染结果；
+        - 渲染失败（键缺失／值为 None／非标量／引用写法不在白名单）⇒ ① 实例 trace 记
+          `ASK_INTERP_DEGRADED`（带 code 与出处）；② 用 `fallback`（ask 的 `prompt_fallback`）；
+          ③ fallback 为空 ⇒ **抹掉占位符**后用剩余静态文本（⛔ 不念 `{{...}}` 半截模板）；
+        - ⛔ 任何异常都不许穿出（插值层坏了只该"这次不念模板"，不该毁实例）。
+        """
+        from . import af_interp
+
+        text = str(raw or "")
+        if not af_interp.has_template(text):
+            return text
+
+        def _degrade(err: Any) -> str:
+            code = str(getattr(err, "code", "") or af_interp.E_INTERP_PARSE)
+            detail = str(getattr(err, "message", "") or err)
+            instance.trace(
+                node.id, note=f"ASK_INTERP_DEGRADED surface={surface} code={code} detail={detail}"
+            )
+            logger.warning(
+                "ASK_INTERP_DEGRADED auto=%s inst=%s node=%s surface=%s code=%s detail=%s",
+                instance.automation.id, instance.instance_id, node.id, surface, code, detail,
+            )
+            fb = str(fallback or "").strip()
+            if fb:
+                return fb
+            return af_interp.strip_placeholders(text)
+
+        try:
+            return af_interp.render_template(text, instance.ctx.vars)
+        except af_interp.InterpError as err:
+            return _degrade(err)
+        except Exception as exc:  # noqa: BLE001 —— 插值层意外异常同样只降级，⛔ 不穿出
+            return _degrade(exc)
+
+    def _ask_prompt_text(self, instance: Instance, node: Node) -> str:
+        """ask 节点的实际问句（含插值降级）。空串 ⇒ 调用方**不问**（⛔ 念空问句）。"""
+        return self._interp_text(
+            instance, node, node.prompt, fallback=node.prompt_fallback, surface="prompt"
+        )
+
     # ── AF-839（2026-12-01）：ask 的运行期前置条件 ─────────────────────
     def _ask_preconditions(self, instance: Instance, node: Node) -> str:
         """逐条求 `ask.preconditions`；返回空串＝全过，非空＝拦下原因（调用方据此静默收尾）。
@@ -1663,6 +1726,17 @@ class NodeExecutor:
             # 人工确认会话（`requires_confirm`）默认沿用本实例最近一次 ask 的 room：
             # 房间维度应答（管家/`runtime.answer(room,…)`）因此能真的够到它，不会问而无门。
             instance.ctx.context["_ask_room"] = node.room
+            # AF-841：问句在这里就插值定稿（挂起与 `af/ask/pending` 用**同一份**文本，
+            # ⛔ 不许两处各渲染一次——那样降级时两处可能拿到不同结果）。渲染失败且
+            # 降级后为空 ⇒ 不问：静默收尾（trace 已由 `_interp_text` 落痕）。
+            ask_text = self._ask_prompt_text(instance, node)
+            if not ask_text.strip():
+                logger.warning(
+                    "ASK_INTERP_EMPTY_PROMPT auto=%s inst=%s node=%s：插值降级后问句为空，本次不问",
+                    instance.automation.id, instance.instance_id, node.id,
+                )
+                self._terminate(instance)
+                return
         # 落盘发生在状态转换那一刻（`_transition` → `Runtime._on_instance_change` → `persist.save`）：
         # 挂起期要用、且重启后要据此重挂会话的上下文，必须在 `suspend()` **之前**写进 ctx。
         self.instances.suspend(instance, node.id, duration, kind=node.kind)
@@ -1675,7 +1749,7 @@ class NodeExecutor:
                 node_id=node.id,
                 room=node.room,
                 created_at=self.clock.monotonic(),
-                prompt=node.prompt,
+                prompt=ask_text,
                 ask_spec=node.ask,
             )
             # ⛔ AF-776（2026-11-13）：这里原来还有一条 `on_ask_speak`（DCD 2026-11-04 阶段1 乙
@@ -1695,7 +1769,7 @@ class NodeExecutor:
             if self.on_ask_pending is not None:
                 try:
                     self.on_ask_pending(
-                        str(instance.instance_id), str(node.prompt or ""), str(node.room or ""),
+                        str(instance.instance_id), str(ask_text or ""), str(node.room or ""),
                         float(duration) if duration else None,
                     )
                 except Exception:  # noqa: BLE001 —— 发布旁路失败绝不改 ask 行为
@@ -1927,7 +2001,10 @@ class NodeExecutor:
         # D11：模板优先（实时值插值）；渲不出来（实体不可读/未知占位符）⇒ 回退静态 announce
         text = self._speech_template_text(node, entity_id) or ""
         if not text:
-            text = str(node.raw.get("announce") or "").strip()
+            # AF-841：`announce` 里的 `{{vars.…}}` 也插值（pass 节点的播报在这里出声）。
+            text = self._interp_text(
+                instance, node, node.raw.get("announce"), surface="announce"
+            ).strip()
         if not text:
             # fail-closed 静默：既无模板又无 announce ⇒ 不假装读数、不播占位符原文
             return
@@ -1963,7 +2040,10 @@ class NodeExecutor:
         # D11：模板优先（实时值插值）；渲不出来 ⇒ 回退静态 announce
         text = self._speech_template_text(node, entity_id) or ""
         if not text:
-            text = str(node.raw.get("announce") or "").strip()
+            # AF-841：`announce` 的 `{{vars.…}}` 同口径插值（do 节点的下发言就一声）。
+            text = self._interp_text(
+                instance, node, node.raw.get("announce"), surface="announce"
+            ).strip()
         if not text:
             # fail-closed 静默（同上）：显式才出声，⛔ 不机拼
             return

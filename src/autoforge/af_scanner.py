@@ -476,6 +476,9 @@ class StaticScanner:
             self._check_inbox_payload_len(auto, node, out)
             self._check_vars(auto, node, declared | assigned, out)
 
+        # AF-841：模板 `{{vars.…}}` 的前序声明闸（整图按序走一遍，故不放在上面节点循环里）。
+        self._check_template_vars(auto, out)
+
         # `_check_expr` / `_check_trigger_depth` 两站是后面所有"实体依赖腿"的**前提**：
         # `auto.reads()` / `trigger_entities()` 会再走一遍 expr 与 trigger 的递归，超预算时
         # 它们抛的是具名异常，而 scan() 的对外契约是"返回诊断"——那些 IR 已经在上面的站落过
@@ -578,7 +581,13 @@ class StaticScanner:
             )
 
         # do 建议有 on_error（IR §6：缺省则执行失败直接 failed）
-        if auto.edge_of(node.id, "on_error") is None:
+        # AF-841：`adapter:"af"` 是只读取数族——取数失败在适配器内就降级成 `ok:false` 回执，
+        # ⛔ 不会把实例落到 failed，所以"没有 on_error 边"对它不是缺陷（按写设备那套要求它
+        # 会逼图作者写一条永远走不到的边）。读节点照常受 `EXPECT_*`／形状闸约束。
+        readonly_read = (
+            node.kind == "do" and str(node.adapter or "").strip().lower() == "af"
+        )
+        if not readonly_read and auto.edge_of(node.id, "on_error") is None:
             out.diagnostics.append(
                 Diagnostic(
                     "DO_WITHOUT_ON_ERROR",
@@ -860,6 +869,69 @@ class StaticScanner:
                 seen[edge.priority] = edge.kind
 
     # ⑧ 跨自动化变量 / 未声明变量
+    # AF-841（2026-12-04）：模板插值的**前序声明**闸。
+    #
+    # 运行期口径（`af_executor._interp_text`）：`ask.prompt`／`pass.announce` 里的
+    # `{{vars.<变量>.<点路径>}}` 只从**实例变量**取值；取不到就降级（`prompt_fallback`
+    # 或抹掉占位符）。降级是安全的，但「模板引用的变量根本没声明」＝这条自动化**必然**
+    # 每次降级——那是写图时的错，⛔ 不该留到运行期才发现。所以 build 期就红。
+    #
+    # 为什么复用 `UNDECLARED_VAR` 而不是新开一枚码：它判的就是「引用了未声明的实例变量」，
+    # 与表达式里的 `vars.x` 是同一件事的两个入口；新开码会把诊断目录再撑一格、而
+    # 对外要表达的修法一字不差（`CODE_HINT["UNDECLARED_VAR"]`）。级别按本入口抬到 ERROR
+    # （卡面「未声明 ⇒ build 红」）——表达式那条沿用既有 WARNING 不动（兼容存量 IR）。
+    def _check_template_vars(self, auto: Automation, out: ScanResult) -> None:
+        from .af_interp import InterpError, has_template, parse_ref, template_refs
+
+        # 已知变量：`vars` 段声明 ＋ 逐个节点**按图序**推进的 `result`／`set` 赋值。
+        known: set[str] = set(auto.vars)
+
+        def _fail(node: Node, surface: str, detail: str) -> None:
+            out.diagnostics.append(
+                Diagnostic(
+                    "UNDECLARED_VAR",
+                    ERROR,
+                    f"节点 {node.id} 的 {surface} 模板：{detail}",
+                    auto.id,
+                    node.id,
+                )
+            )
+
+        for node in auto.nodes.values():
+            surfaces: list[tuple[str, str]] = []
+            if node.kind == "ask":
+                surfaces.append(("prompt", node.prompt))
+                fb = str(node.prompt_fallback or "")
+                if has_template(fb):
+                    _fail(
+                        node, "prompt_fallback",
+                        "降级文案本身不做插值，但它写了 `{{…}}` 占位符"
+                        "（降级文案必须是静态句；要插值请写进 prompt）",
+                    )
+            announce = node.raw.get("announce")
+            if isinstance(announce, str) and announce:
+                surfaces.append(("announce", announce))
+
+            for surface, text in surfaces:
+                for ref in template_refs(text):
+                    try:
+                        name, _keys = parse_ref(ref)
+                    except InterpError as exc:
+                        _fail(node, surface, f"占位符写法不合法：{exc.message}")
+                        continue
+                    if name not in known:
+                        _fail(
+                            node, surface,
+                            f"引用了未声明（或声明在它后面）的变量 vars.{name}"
+                            f"——先用 do 节点的 `result` 声明它，或写进 vars 段",
+                        )
+
+            # 本节点的声明在**本节点之后**才生效（前序语义）。
+            if node.result_var:
+                known.add(str(node.result_var))
+            if node.kind == "set" and node.var:
+                known.add(str(node.var))
+
     def _check_vars(self, auto: Automation, node: Node, known: set[str], out: ScanResult) -> None:
         if node.expr is None:
             return
