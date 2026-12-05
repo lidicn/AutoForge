@@ -609,6 +609,7 @@ def build_runtime(
     conf: ConfidenceStore | None = None,
     persist_dir: str | None = None,
     store_root: str | None = None,
+    config_root: str | None = None,
     area_map: dict[str, str] | None = None,
     room_aliases: dict[str, str] | None = None,
 ) -> Runtime:
@@ -618,6 +619,10 @@ def build_runtime(
     传入 `persist_dir` 时启用 P1 实例持久化：构造即恢复上次落盘的活跃实例。
     传入 `store_root` 时启用运行期事实落盘（触发计数/canary 试演写 `<archive>.runtime.json`）。
     `area_map`/`room_aliases` 是房间解析表（缺省 ⇒ 从 `store_root` 的 catalog 现读；仍为空 ⇒ 拒投递）。
+
+    `config_root` 是**凭据根**（`credentials.json` 所在目录），只喂给 `AfAdapter` 的令牌解析；
+    缺省回退 `store_root`。AF-842：容器里 watch/CLI 传的就是 store root，而 sim 路径没有根
+    ⇒ 适配器拿不到令牌时**具名留痕**并按事实降级，⛔ 静默空串。
     """
     states = states if states is not None else InMemoryStateProvider()
     clock = clock if clock is not None else VirtualTimeSource(datetime(2026, 9, 14, 8, 0, tzinfo=timezone.utc))
@@ -642,7 +647,26 @@ def build_runtime(
     # AF 只读取数族（AF-841 动态播报桥的数据源）：`do adapter:"af" action:"get_entity_history"`。
     # 只查 HA recorder、不写设备、不吃 grant；失败按事实降级（⛔ 不把问询打死）。
     # 与 inbox/ma/tv 同一收口点：四面（CLI/HTTP/MCP/仿真）都从这里拿。
-    registry.register(AfAdapter(dry_run=dry_run, now=clock.now))
+    #
+    # AF-842（2026-12-06）：**凭据根在这里显式注入**。`AfAdapter` 原来自己调无参
+    # `get_config()` 兜底——那是必填位置参数，容器里抛 `TypeError` 被吞 ⇒ 空令牌 ⇒
+    # d0 `E_HISTORY_SOURCE_UNAUTHORIZED` ⇒ v7 插值降级（用户真机"问询没有昨日时长"）。
+    # 现在由 Runtime 用凭据根构造 `cfg` 传进去；取不到就**具名留痕**（⛔ 静默空串）。
+    # 根的口径与 `_start_watch_impl`/`af_cli` 一致：`config_root` 显式优先，其次 store root。
+    af_root = str(config_root or store_root or "")
+    af_cfg: Any = None
+    if af_root:
+        try:
+            from .af_config import get_config
+
+            af_cfg = get_config(af_root)
+        except Exception as exc:  # noqa: BLE001 —— 装配期失败要留痕，⛔ 吞掉
+            logger.warning(
+                "AF_TOKEN_RESOLVE_FAILED reason=config_unavailable root=%s err=%r"
+                " —— af 只读取数族将拿空令牌（d0 会按事实降级）",
+                af_root, exc,
+            )
+    registry.register(AfAdapter(dry_run=dry_run, now=clock.now, cfg=af_cfg, root=af_root))
 
     return Runtime(
         graph=graph,

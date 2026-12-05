@@ -75,13 +75,35 @@ def test_d1b_sim_assembly_keeps_all_dry():
 
 
 # ── D2 源码钉：live_run 的装配调用必须显式 dry_run=False ─────────────
+def _build_runtime_calls(fn) -> list:
+    """把函数体里的 `build_runtime(...)` 调用节点抠出来（AF-842：钉属性，不钉字面排版）。
+
+    原来这里钉的是整段字符串 `build_runtime(graph, clock=clock, dry_run=False)`：
+    AF-842 给同一调用补了 `config_root=`（凭据根显式注入）就把这段字面量拆了——但那条
+    **属性**（必须显式 dry_run=False）一点没变。改成 AST 只认关键字，格式再变也不会假红。
+    """
+    import ast
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    return [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) == "build_runtime"
+    ]
+
+
 def test_d2_live_run_build_runtime_passes_dry_run_false():
-    src = inspect.getsource(af_service.live_run)
-    assert "build_runtime(graph, clock=clock, dry_run=False)" in src, (
+    import ast
+
+    calls = _build_runtime_calls(af_service.live_run)
+    assert calls, "live_run 里找不到 build_runtime 调用——装配点被搬走了？"
+    dry_flags = [
+        kw.value.value for node in calls for kw in node.keywords
+        if kw.arg == "dry_run" and isinstance(kw.value, ast.Constant)
+    ]
+    assert dry_flags == [False], (
         "live_run 装配 Runtime 必须显式 dry_run=False；缺省 True 会让 tv/ma/inbox 空转（AF-833）"
-    )
-    assert "build_runtime(graph, clock=clock)" not in src, (
-        "回退形状：无 dry_run 的 build_runtime 调用会让非 HA 适配器留在 dry_run=True"
     )
 
 

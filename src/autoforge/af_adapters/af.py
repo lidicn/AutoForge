@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from typing import Any, Mapping
 
 from .base import CallResult
@@ -92,6 +93,7 @@ class AfAdapter:
         base_url: str = "",
         token: str = "",
         cfg: Any | None = None,
+        root: str | Path = "",
         timeout: float = DEFAULT_HISTORY_TIMEOUT,
         now: Any | None = None,
     ) -> None:
@@ -100,6 +102,12 @@ class AfAdapter:
         self.token = str(token or "")
         self._cfg = cfg
         self.timeout = float(timeout)
+        #: 凭据根（`credentials.json` 所在目录）。**调用方必须显式给**：Runtime 用自己的
+        #: store root 注入（AF-842）——⛔ 适配器层不猜 root，也不调无参 `get_config()`
+        #: （那在容器里抛 `TypeError` 并被兜底吞成空令牌，v7 问询就是这么丢的昨日时长）。
+        self._root = str(root or "")
+        #: 令牌解析失败的留痕闸：每个适配器实例只刷一次（⛔ 每次查询都刷日志）。
+        self._token_warned = False
         #: 「现在」的来源（`@yesterday`／`@today` 换算用）。⛔ 不直接读墙钟：注入之后
         #: 判据可复现（同一时刻永远同一窗口），与全仓"时间必须可测"同一条纪律。
         self._now = now
@@ -202,22 +210,50 @@ class AfAdapter:
         return datetime.combine(day, time.min, tzinfo=tz).isoformat()
 
     def _resolve_token(self) -> str:
+        """HA 长期令牌：构造参数 → 注入的 `cfg` → 按**显式 root** 现读配置。
+
+        AF-842：这里原来有一手 `get_config()` **无参**兜底——`af_config.get_config(root)`
+        的 `root` 是必填位置参数，容器内必抛 `TypeError`，又被宽 `except` 吞成 `cfg=None`
+        ⇒ 空令牌 ⇒ d0 回执 `E_HISTORY_SOURCE_UNAUTHORIZED` ⇒ v7 插值降级（问询没有昨日时长）。
+        修法不是"再包一层 try"，而是**把根显式交进来**：Runtime 用 store root 注入 `cfg`，
+        兜底路径也必须带 `self._root`；两处都取不到就**具名留痕**（`AF_TOKEN_RESOLVE_FAILED`），
+        ⛔ 静默空串。留痕每实例只刷一次（⛔ 每次查询都刷）。
+        """
         if self.token:
             return self.token
+
         cfg = self._cfg
-        if cfg is None:
+        if cfg is None and self._root:
             try:
                 from ..af_config import get_config
 
-                cfg = get_config()
-            except Exception:  # noqa: BLE001 —— 取不到配置就走空令牌（下面会具名失败）
-                cfg = None
-        if cfg is not None:
-            try:
-                return str(cfg.get_ha_token() or "")
-            except Exception:  # noqa: BLE001 —— 凭据读不出＝没令牌，同上
+                cfg = get_config(self._root)
+            except Exception as exc:  # noqa: BLE001 —— 失败要具名留痕，⛔ 吞成空串
+                self._warn_token_once("cfg_unavailable", f"root={self._root!r} err={exc!r}")
                 return ""
-        return ""
+        if cfg is None:
+            self._warn_token_once(
+                "no_root", "未注入 cfg 且没有 root（调用方未传凭据根）——请检查 Runtime 装配"
+            )
+            return ""
+
+        try:
+            token = str(cfg.get_ha_token() or "")
+        except Exception as exc:  # noqa: BLE001 —— 同上：读不出要留痕
+            self._warn_token_once("read_failed", f"root={self._root!r} err={exc!r}")
+            return ""
+        if not token:
+            self._warn_token_once(
+                "empty", f"root={self._root!r} —— 凭据里没有 ha_token（查询会 401 并按事实降级）"
+            )
+        return token
+
+    def _warn_token_once(self, reason: str, detail: str = "") -> None:
+        """令牌解析失败留痕（具名码 `AF_TOKEN_RESOLVE_FAILED`；每实例一次）。⛔ 不打令牌值。"""
+        if self._token_warned:
+            return
+        self._token_warned = True
+        _logger.warning("AF_TOKEN_RESOLVE_FAILED reason=%s %s", reason, detail)
 
     @staticmethod
     def _failure_payload(exc: Exception) -> dict[str, Any]:

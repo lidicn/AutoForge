@@ -2903,7 +2903,11 @@ def _ha_token(store_root: str | Path | None = None) -> str:
     """
     from .af_config import Config
     try:
-        return Config(store_root).get_ha_token() if store_root else Config().get_ha_token()
+        # AF-842（2026-12-06）：`Config(root)` 的 root 是**必填位置参数**——这里原来写
+        # `Config()`，无 store 根时必抛 `TypeError`，被下面那条宽 except 吞成"退回 env 旧口径"：
+        # 文件凭据腿在缺根路径上**从来没工作过**（与 `AfAdapter._resolve_token` 同一签名错）。
+        # 缺根口径按本函数 docstring 的"读 cwd"落成 `Path.cwd()`。
+        return Config(store_root if store_root else Path.cwd()).get_ha_token()
     except Exception:  # Config 构造失败（无 store 根等）→ 退回 env 旧口径，行为不比以前差
         return os.getenv("HA_LONG_LIVED_TOKEN") or os.getenv("AUTOFORGE_HA_TOKEN") or ""
 
@@ -2914,7 +2918,8 @@ def ha_token_sources(store_root: str | Path | None = None) -> dict[str, Any]:
     file_tok = ""
     try:
         from .af_config import Config
-        file_tok = Config(store_root).get_ha_token() if store_root else Config().get_ha_token()
+        # AF-842：同 `_ha_token`，`Config()` 无参是必抛 TypeError 的死支；缺根按"读 cwd"落。
+        file_tok = Config(store_root if store_root else Path.cwd()).get_ha_token()
     except Exception:
         file_tok = ""
     return {
@@ -3427,7 +3432,8 @@ def live_run(
     # 而回执照样记 `TASK_ORDER_FINISHED status=done`（**假绿**：比失败更坏）。
     # 修法＝整份 Runtime 按真机口径装配（`dry_run=False`）；HA 的真实传输仍在下面覆盖注入。
     # ⛔ 不逐类 re-register：遗漏一类就再制造一个同样的假绿。
-    runtime = build_runtime(graph, clock=clock, dry_run=False)
+    runtime = build_runtime(graph, clock=clock, dry_run=False,
+                            config_root=str(store.root) if store is not None else None)
     runtime.states = provider
     runtime.instances.states = provider
     runtime.scheduler.states = provider
