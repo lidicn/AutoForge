@@ -668,6 +668,19 @@ def build_runtime(
             )
     registry.register(AfAdapter(dry_run=dry_run, now=clock.now, cfg=af_cfg, root=af_root))
 
+    # AF-844（2026-12-07）：**装配期一行可见**——每个适配器实际是 dry_run 还是真发。
+    # 真机腿漏传 `dry_run` 时（`af_cli._make_runtime` 的原 bug），这一行会在 watch.log 里
+    # 明说 `af=True`，⛔ 不必等「问询没有昨日时长」这种下游症状才反推。
+    # ⛔ 只打开关实值，不打任何凭据/参数。
+    logger.info(
+        "ADAPTER_DRY_RUN_ASSEMBLED dry_run=%s %s",
+        bool(dry_run),
+        " ".join(
+            f"{adapter.name}={getattr(adapter, 'dry_run', None)}"
+            for adapter in registry.values()
+        ),
+    )
+
     return Runtime(
         graph=graph,
         states=states,

@@ -297,7 +297,15 @@ def _make_runtime(
         # dry_live：真时钟 + 真 HA 状态，但 do 只记意图不真下发——抓 live 代码路径的 bug，不动设备
         mode_label = "dry-live（真时钟/真状态，do 只记意图不下发）" if dry_live else "真机接线（dry_run=False，真实下发意图）"
         typer.echo(f"· {mode_label}：HA {ha_url}")
-        runtime = build_runtime(graph, persist_dir=persist_dir, clock=SystemTimeSource(), store_root=store_root)
+        # AF-844（2026-12-07）：**两腿都要显式传 `dry_run`**。这里原来靠 `build_runtime`
+        # 的缺省值（`dry_run=True`），于是「真机接线」腿整份 Runtime 的适配器全是 dry-run：
+        # af 只读取数族拿到的是干跑桩回执（`E_AF_DRYRUN`，没有 duration），v7 问询因此静默
+        # 降级——而 d1 走 canary 的 HATransport 直连腿，把这个漏洞遮住了。
+        # 口径：只有 `live=True`（真下发）才 `dry_run=False`；`dry_live` 腿保持 True（do 只记意图）。
+        runtime = build_runtime(
+            graph, persist_dir=persist_dir, clock=SystemTimeSource(),
+            store_root=store_root, dry_run=not live,
+        )
         provider = HAStateProvider(base_url=ha_url, token=ha_token, cfg=cfg)
         transport = HATransport(base_url=ha_url, token=ha_token, cfg=cfg)
         runtime.states = provider

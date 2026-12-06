@@ -80,11 +80,11 @@ PINS: dict[str, object] = {
     # `AF_DISPATCH_NOTE_FAILED`（af_executor._note_af_dispatch）、
     # `CHANGE_LEDGER_OBSERVE_FAILED`（af_runtime.publish）三枚新码，均已登记进 §三。
     # 带码 ⇒ 不吃 §四 的无码格子（uncoded 六档一个数字没动）。
-    "sites": 281,
+    "sites": 282,
     "files": 41,
-    "levels": {"debug": 27, "info": 12, "warning": 195, "error": 35, "exception": 12, "critical": 0},
-    "codes": 153,
-    "coded": 166,
+    "levels": {"debug": 27, "info": 13, "warning": 195, "error": 35, "exception": 12, "critical": 0},
+    "codes": 154,
+    "coded": 167,
     "dup": {
         # AF-842（2026-12-06）：同一枚码两个时点——装配期（af_runtime.build_runtime）与
         # 查询期（af_adapters.af._warn_token_once）。两处都要能查，故按重码白名单登记。
@@ -1199,7 +1199,7 @@ def test_f_real_repo_attribution_is_green(real):
     `AF_DISPATCH_NOTE_FAILED`→`_note_af_dispatch`、`CHANGE_LEDGER_OBSERVE_FAILED`→`publish`）。
     """
     reg, coded = _reg_and_coded(real)
-    assert len(reg) == len(coded) == 166, (len(reg), len(coded))
+    assert len(reg) == len(coded) == 167, (len(reg), len(coded))
     assert gate.fn_attribution_findings(reg, coded) == []
 
 
