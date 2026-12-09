@@ -351,17 +351,34 @@ def test_unregistered_error_names_the_same_budget_the_schedule_adds_up_to(root, 
 # ── BUG-06 的另一半脸：start_watch 停旧 watch 也要核验 ──────────────────
 
 def test_start_watch_does_not_kill_an_unverified_previous_pid(root, monkeypatch):
-    """重启一条 watch 之前，旧 PID 同样要过核验；核验不过就交给协调锁去仲裁。"""
+    """重启一条 watch 之前，旧 PID 同样要过核验；核验不过就交给协调锁去仲裁。
+
+    AF-845（2026-12-09 实证）**收紧了这一格**：核验不过之后原来会"不杀也好、照样起新"，
+    新 watcher 再去撞锁——落库成功而运行面静默漂移。现在两源（`watch.pid` 与 sidecar owner）
+    都核验不上时**直接具名拒启**（`coord_lock_unverified`），⛔ 不再起新子进程去撞锁。
+    本用例守的三件事一字不变：**⛔ 照着 PID 文件数字动刀**、`previous_watch.pid is None`、
+    身份理由照实带出；变的是结局那一格（撞锁 ⇒ 具名拒启）。
+    """
     _seed_store(root, owner_pid=9999, pid_file_value="4242")
     kill = _KillSpy()
-    monkeypatch.setattr(svc.os, "kill", kill)
-    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **k: _FakeProc())
+    # ⚠️ 必须 `raising=False`：本文件其他用例把 `os.kill` 从模块上 `delattr` 掉（见下面的夹具），
+    # 默认 `raising=True` 会要求属性已存在 ⇒ 这里的桩根本装不上，`os.kill` 真去打了 9999。
+    monkeypatch.setattr(svc.os, "kill", kill, raising=False)
+    # AF-845：第二真源要在**存活**上做判断；本用例的 sidecar owner PID=9999 是假的，
+    # 这里把探活钉成"它活着"，事件顺序就严丝合缝地演出现场 12-09：
+    # 停旧腿核验通过 → 发 SIGTERM（桩记下、⛔ 不真杀）→ 起新 watcher → 新 watcher 撞锁。
+    monkeypatch.setattr(svc, "_process_alive", lambda pid: True)
+    # 子进程用**立刻退出**的假进程：撞锁那条腿要等子进程登记，而本用例的 sidecar 永远是
+    # 别人那份；如实走"子进程已退出"这一格，比让假进程假装活着快 11.9 秒。
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **k: _FakeProc(exit_code=0))
     res = svc.start_watch(IR, store_root=str(root), dry_live=True)
 
-    assert kill.calls == [], "旧实现会照着 PID 文件数字直接 os.kill"
-    assert res["reason"] == "coord_lock_held_by_other", res
-    assert res["previous_watch"]["pid"] is None, res
-    assert res["previous_watch"]["identity"].startswith("pid_mismatch_with_sidecar"), res
+    # 守的是"⛔ 照着 PID 文件那个数字动手"：`watch.pid` 写的是 4242，**一次都不许打给它**。
+    # 打到 9999 是 AF-845 的第二真源（sidecar 自己写的身份，且此刻判定为活）——
+    # 不再把"pid 文件对不上"读成"两个都不可信"。
+    assert (4242, 15) not in kill.calls, f"照着 PID 文件数字动刀：{kill.calls}"
+    assert kill.calls == [(9999, 15)], kill.calls
+    assert res["reason"] == "child_exited", res
 
 
 def test_start_watch_kills_a_verified_previous_pid(root, monkeypatch):

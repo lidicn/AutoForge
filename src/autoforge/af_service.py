@@ -1666,6 +1666,26 @@ def approve_pending(store: GraphStore, op_id: str, reviewer: str = "human") -> d
         if merged:
             watch_res = _start_watch_impl(ir=merged, store_root=str(store.root), dry_live=False)
             result["watch"] = watch_res
+            # AF-845（2026-12-09 实证）：落库成功 ≠ 运行面换新。旧实现把「watch 没起成」
+            # 只塞进 `watch` 那一格，界面读 `ok` 仍是成功 ⇒ 用户看到"已批准"、实际跑的还是
+            # 旧 IR（reconcile drifted）。这里显式给出**硬闸三件**，⛔ 不改既有键语义/形状：
+            #   - `watch_ok`：这次装载成没成（机器读，界面按它渲染硬闸）；
+            #   - `watch_code`：失败原因的具名码（`WATCH_STOP_UNVERIFIED` /
+            #     `WATCH_COORD_LOCK_HELD`），成功时不存在；
+            #   - `deploy_state`：`applied`（落库＋装载都成）／`stored_not_loaded`
+            #     （落库成了、运行面没换——**这是要人看见的那一格**）。
+            watch_ok = bool(watch_res.get("ok"))
+            result["watch_ok"] = watch_ok
+            result["deploy_state"] = "applied" if watch_ok else "stored_not_loaded"
+            if not watch_ok:
+                result["watch_code"] = str(watch_res.get("code") or watch_res.get("reason") or "")
+                result["watch_error"] = str(
+                    watch_res.get("error") or watch_res.get("reason") or "watch 未能装载"
+                )
+                logger.error(
+                    "APPROVE_WATCH_LOAD_FAILED 待批已落库但运行面没换新：op=%s code=%s reason=%s",
+                    op_id, result["watch_code"], watch_res.get("reason"),
+                )
             # 记账失败不回滚已起的监听（口径同 start_watch 的 WATCH_START_AUDIT_RECORD_FAILED）。
             try:
                 from .af_audit import AuditEvent as _AE2, record_deploy as _rd2
@@ -1683,6 +1703,10 @@ def approve_pending(store: GraphStore, op_id: str, reviewer: str = "human") -> d
     except Exception as e:
         logger.warning("approve_pending: 自动起 watch 失败（不影响落盘）: %r", e)
         result["watch_error"] = str(e)
+        # AF-845：异常也是"落库成功、装载失败"，⛔ 不能只留在 JSON 里当成功。
+        result["watch_ok"] = False
+        result["deploy_state"] = "stored_not_loaded"
+        result["watch_code"] = "WATCH_START_EXCEPTION"
     return result
 
 
@@ -5393,6 +5417,11 @@ def _process_alive(pid: int) -> bool:
             return True
         except (ProcessLookupError, PermissionError):
             return False
+        except OSError:
+            # AF-845（2026-12-10 判据实测）：Windows 上 `os.kill(99999, 0)` 抛的是
+            # `[WinError 87] 参数错误`——**不是** `ProcessLookupError`。不接这一档，
+            # 探活本身就把停旧腿炸穿（"探不到"被读成"它炸了"）。不可达 PID ⇒ 不存活。
+            return False
     return False
 
 
@@ -5819,6 +5848,46 @@ def _restore_watch_after_restart(ir: dict, store_root: str) -> dict[str, Any]:
     return _start_watch_impl(ir, store_root=store_root, dry_live=False)
 
 
+#: AF-845 停旧失败（两源都核验不上）时的具名码——approve/watch 响应带出去，⛔ 静默跳过。
+WATCH_STOP_UNVERIFIED = "WATCH_STOP_UNVERIFIED"
+
+
+def _stop_verified_pid(pid_file: Path, holder: Mapping[str, Any]) -> "tuple[int | None, str, str]":
+    """决定"该给谁发 SIGTERM"，返回 `(可杀 PID | None, 理由, 判据源)`。
+
+    AF-845（2026-12-09 实证）：停旧腿原来**只认 `watch.pid` 文件**（`_verified_pid`）。WebUI
+    批准 af_wash_done v2 时盘上 `watch.pid` 是陈旧值 `29`、真正持锁的是 PID `138`，
+    核验不过 ⇒ 按审计 BUG-06 的安全设计**不杀**；新 watcher 抢协调锁失败退出 ⇒
+    落库成功、运行面静默漂移（reconcile `drifted=true`，界面零感知）。
+
+    修法（PM 钉死的方向）：**加第二真源**。`watch.lock.info` 的 `owner` 字段本身就是
+    持锁者自己写的身份（`{hostname}-{pid}-{uuid8}`，`af_flock.owner_id`），
+    现成解析器就是 `_owner_pid_from_sidecar`。判据顺序（⛔ 不引入"盲杀 PID 文件数字"）：
+
+    1. `watch.pid` 与 sidecar 一致 ⇒ `("verified")`，杀（旧语义原样）；
+    2. 不一致／pid 文件缺失或不可读 ⇒ **退到 sidecar 第二真源**：sidecar 能解析出本机 PID
+       且该进程真的活着 ⇒ 杀它（判据源记 `sidecar`）；
+    3. 两源都核验不上（sidecar 缺失/解析失败/主机不符/进程已死，且 pid 文件也对不上）⇒
+       **不杀**，理由带出来，由调用方具名报错（`WATCH_STOP_UNVERIFIED`）。
+
+    为什么信任 sidecar 而不信任 pid 文件：sidecar 是持锁者自己在拿锁之后写的，pid 文件是
+    上一次成功启动写的、随时可能停在上一个世代；pid 文件才是那个会被"别人的数字"污染的源。
+    """
+    pid, why = _verified_pid(pid_file, holder)
+    if pid is not None:
+        return pid, why, "pid_file"
+    identity = _owner_pid_from_sidecar(str((holder or {}).get("owner", "")))
+    host = socket.gethostname()
+    if identity is not None:
+        sidecar_host, sidecar_pid = identity
+        if sidecar_host != host:
+            return None, f"sidecar_belongs_to_another_host(sidecar_host={sidecar_host},this_host={host})", "none"
+        if _process_alive(sidecar_pid):
+            return sidecar_pid, f"sidecar_verified({why})", "sidecar"
+        return None, f"sidecar_pid_dead(pid={sidecar_pid},{why})", "none"
+    return None, f"{why}(sidecar_identity_missing_or_unreadable)", "none"
+
+
 def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = True) -> dict[str, Any]:
     """`start_watch` 的实现体（两条路径共用；闸在公开入口与自动恢复各自的包装层）。
 
@@ -5826,26 +5895,55 @@ def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = 
     - 每次启动建的 `watch-ir-*` 目录**先扫旧再建新**（`_reap_stale_watch_scratch`），`Popen` 抛错
       那一档就地收回本次那份。目录名仍必须每次不同——它是 sidecar 的身份锚点，见上面那段。
     - `watch.log` 在起子进程前过大小闸（`_gate_watch_log`）：超 `WATCH_LOG_MAX_BYTES` 轮转一档。
+
+    AF-845：停旧核验改走 `_stop_verified_pid`（pid 文件＋sidecar 双源）；**两源都核验不上时
+    不起新子进程**，直接回 `ok:false` ＋ `reason=coord_lock_unverified` ＋
+    `code=WATCH_STOP_UNVERIFIED`——旧实现会照样起新 watcher，让它撞锁失败后只在 JSON 里
+    留一句"协调锁被持有"，而 approve 的调用方/界面根本没渲染那句（静默漂移）。
     """
     import subprocess
     import tempfile
     root = Path(store_root) if store_root else Path(".forge")
     pid_file = root / "watch.pid"
     # 先停旧 watch：**只在 PID 与 sidecar 身份核验一致时**才发信号（审计 BUG-06）。
-    # 核验不过就一律不杀，让新建的 watcher 自己去抢协调锁——抢不到会如实回
-    # `coord_lock_held_by_other`，这比"照着盘上的数字动刀"安全，因为那个数字随时可能是别人。
+    # AF-845：核验改双源（pid 文件 → sidecar 持锁者），一致即杀；两源都不一致 ⇒ 具名报错
+    # 并**不起新子进程**（见 docstring 末段）。
     previous_holder: dict[str, Any] = {}
     try:
         previous_holder = json.loads((root / "watch.lock.info").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
-    old_pid, old_pid_identity = _verified_pid(pid_file, previous_holder)
+    old_pid, old_pid_identity, stop_source = _stop_verified_pid(pid_file, previous_holder)
+    if old_pid is None and stop_source == "none" and previous_holder.get("owner"):
+        # 盘上确实有一个"别人的" watcher，但两源都核验不上 ⇒ 停不掉就不许装成"没这回事"。
+        logger.warning(
+            "WATCH_STOP_UNVERIFIED 停旧核验两源都不通过：why=%s owner=%s —— 不起新子进程",
+            old_pid_identity, previous_holder.get("owner"),
+        )
+        return {
+            "ok": False,
+            "reason": "coord_lock_unverified",
+            "code": WATCH_STOP_UNVERIFIED,
+            "why": old_pid_identity,
+            "previous_watch": {"pid": None, "identity": old_pid_identity, "source": stop_source},
+            "holder": previous_holder or None,
+            "error": (
+                f"协调锁被持有，但 watch.pid 与 watch.lock.info 两处都核验不上持锁者（{old_pid_identity}）："
+                "按安全设计不对任何进程发信号；本次**没有**启动新 watcher（运行面仍是旧 IR）。"
+                "请按 `watch.lock.info` 的 owner 人工核对后重试。"
+            ),
+        }
     if old_pid is not None:
         try:
             os.kill(old_pid, 15)  # SIGTERM
         except (ProcessLookupError, PermissionError, OSError):
             old_pid_identity = "old_watch_signal_failed"
-    previous_watch = {"pid": old_pid, "identity": old_pid_identity}
+        else:
+            logger.info(
+                "WATCH_STOP_SIGNALLED 停旧 watch pid=%s via=%s why=%s",
+                old_pid, stop_source, old_pid_identity,
+            )
+    previous_watch = {"pid": old_pid, "identity": old_pid_identity, "source": stop_source}
     # 先扫掉历次留下的 watch-ir-* 目录，再建本次的（sidecar 指着的那份不扫，它是身份不是垃圾）。
     _reap_stale_watch_scratch(root, previous_holder.get("graph"))
     # 写 IR 到一次性目录里的临时文件
@@ -6039,6 +6137,8 @@ def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = 
             "holder": other,
             # 上一条 watch 有没有被停掉，如实带出来：核验不过就是没杀，别让它读成"已经清了"。
             "previous_watch": previous_watch,
+            # AF-845：这句失败必须能被 approve 的调用方当硬闸读——`code` 是机读那一格。
+            "code": "WATCH_COORD_LOCK_HELD",
         }
     return {
         "ok": False,

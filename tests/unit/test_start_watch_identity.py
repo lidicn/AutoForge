@@ -15,7 +15,11 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
+import socket
+import subprocess
+import sys
 import time
 
 import pytest
@@ -59,6 +63,60 @@ def _popen(monkeypatch, proc: _FakeProc, captured: dict):
     import subprocess
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+
+#: 真 `Popen`（模块导入时抓一份，⛔ 被下面 `_popen` 夹具替换后仍能起真子进程）。
+_REAL_POPEN = subprocess.Popen
+_RECLAIMED: dict[str, int] = {}
+
+
+def _owner_reaped_child() -> str:
+    """sidecar 的 owner 指向一个**已退场**的子进程（核验得过、SIGTERM 发得动、杀不着别人）。
+
+    ⛔ 不能指向本进程：`os.kill(self, 15)` 会把 pytest 自己打死（本批首版就踩了，表现为
+    该用例静默挂住、日志空白）。⛔ 也不能指向一个从未存在过的 PID——那走的是"两源都核验
+    不上"那条腿，测不到这里的身份语义。用一个真起过、`wait()` 回收掉的子进程 PID。
+    AF-845 的 owner 形状是 `{hostname}-{pid}-{uuid8}`（`_owner_pid_from_sidecar` 只认
+    8 位**十六进制**尾段）。
+    """
+    if "pid" not in _RECLAIMED:
+        # ⛔ 用 `_REAL_POPEN` 起（本文件的 `_popen` 夹具会把 `subprocess.Popen` 换成假进程，
+        # 那个假进程没有 `wait`）。
+        proc = _REAL_POPEN([sys.executable, "-c", "pass"])
+        proc.wait(timeout=60)
+        _RECLAIMED["pid"] = int(proc.pid)
+    return f"{socket.gethostname()}-{_RECLAIMED['pid']}-{0x5EED1234:08x}"
+
+
+_SIGNALLED: list[int] = []
+
+
+@pytest.fixture
+def live_sidecar_owner(monkeypatch):
+    """sidecar 的 owner 指向一个**活着**的进程（本用例自己的 `sleep` 子进程），并截住 SIGTERM。
+
+    停旧腿会核验通过、真去 `os.kill` 它——桩把信号记在 `_SIGNALLED` 里，⛔ 不真杀
+    （本文件的 `os.kill` 被替换成只记不发），随后照常起新 watcher、由新 watcher 撞锁回
+    `coord_lock_held_by_other`。这正是现场 12-09 的形状：**旧 watcher 活着、新 watcher 抢不到锁**。
+    """
+    proc = _REAL_POPEN([sys.executable, "-c", "import time; time.sleep(120)"])
+    _SIGNALLED.clear()
+
+    def spy_kill(pid, sig):
+        _SIGNALLED.append(int(pid))
+        return None
+
+    monkeypatch.setattr(os, "kill", spy_kill)
+    try:
+        yield f"{socket.gethostname()}-{proc.pid}-{0x5EED1234:08x}"
+        # `start_watch` 上层的租约收尾还会再探一次活（同进程再打一次 signal 0）⇒ 只断言
+        # "至少打过一次、且只打给 sidecar 那个 PID"，⛔ 不断言次数。
+        assert _SIGNALLED and set(_SIGNALLED) == {int(proc.pid)}, (
+            f"停旧腿没对 sidecar 的活进程发信号（或打给了别人）：{_SIGNALLED}"
+        )
+    finally:
+        proc.kill()
+        proc.wait(timeout=30)
 
 
 def _sidecar(root: pathlib.Path, graph: str, owner: str = "old-owner", acquired_at: str = "2026-09-29T13:58:43"):
@@ -182,11 +240,19 @@ def test_watch_cli_refuses_without_confirm(tmp_path):
 
 # ── 反例：现场那一格（上一条 watch 的残留）不再被读成成功 ────────────────
 
-def test_stale_sidecar_is_not_my_registration(tmp_path, root, monkeypatch):
-    """原失败复现：目录里躺着一份 sidecar，但 graph 是别人的 ⇒ ok=false。"""
+def test_stale_sidecar_is_not_my_registration(tmp_path, root, monkeypatch, live_sidecar_owner):
+    """原失败复现：目录里躺着一份 sidecar，但 graph 是别人的 ⇒ ok=false。
+
+    AF-845 把停旧核验改成**双源**（pid 文件 → sidecar 持锁者）：两个源都对不上时，
+    停旧腿**不再**"不杀就好"，而是具名拒启（`coord_lock_unverified`）。
+    本用例测的是 sidecar 的**身份腿**（"起了新 watcher 但 sidecar 是别人的"），
+    所以让 sidecar 的 owner 指向一个活进程（本进程自己）——停旧腿发得动信号、照常起新，
+    新 watcher 撞锁失败 ⇒ 仍是 `coord_lock_held_by_other`。
+    ⛔ 不写 pid 文件：写死一个死 PID 的话两源都核验不上，测的就变成新那条腿了。
+    """
     captured: dict = {}
     _popen(monkeypatch, _FakeProc(), captured)
-    _sidecar(root, STALE_GRAPH)
+    _sidecar(root, STALE_GRAPH, owner=live_sidecar_owner)
     res = svc.start_watch(IR, store_root=str(root), dry_live=True)
     assert res["ok"] is False, res
     assert res["reason"] == "coord_lock_held_by_other", res
@@ -203,10 +269,11 @@ def test_absent_sidecar_is_not_a_success_either(tmp_path, root, monkeypatch):
     assert res["pid"] == 4242, res
 
 
-def test_child_exiting_wins_over_a_foreign_sidecar(tmp_path, root, monkeypatch):
+def test_child_exiting_wins_over_a_foreign_sidecar(tmp_path, root, monkeypatch, live_sidecar_owner):
     captured: dict = {}
     _popen(monkeypatch, _FakeProc(exit_code=3), captured)
-    _sidecar(root, STALE_GRAPH)
+    # AF-845：sidecar owner 指向活进程（同上一用例的理由），停旧腿照常发信号、起新。
+    _sidecar(root, STALE_GRAPH, owner=live_sidecar_owner)
     res = svc.start_watch(IR, store_root=str(root), dry_live=True)
     assert res["ok"] is False and res["reason"] == "child_exited", res
     assert "exit_code=3" in res["error"], res["error"]
