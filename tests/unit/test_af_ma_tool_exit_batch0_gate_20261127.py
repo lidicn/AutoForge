@@ -328,25 +328,33 @@ def test_no_new_node_kind():
 
 
 def test_ir_schema_untouched():
-    """判据 7：`ir.schema.json` 不在改动面（批0 只动 af_mcp.py）。"""
+    """判据 7：`ir.schema.json` 不在改动面（批0 只动 af_mcp.py）。
+
+    ⛔ 旧写法 `git diff HEAD -- src/autoforge/af_ir` 量的是**工作树脏不脏**——那与批0 无关
+    （后续任何批次改 IR 面都会让它假红；AF-847 的 weekdays 正是合法 IR 改动）。
+    现在量的是**本批提交**相对它的父提交（批0=`0250f12`）有没有动 IR 面：本测试跟着批0 的
+    提交走，只对"批0 自己"负责。
+    """
     import subprocess
 
     out = subprocess.run(
-        ["git", "diff", "--name-only", "HEAD", "--", "src/autoforge/af_ir", "ir.schema.json"],
+        ["git", "diff", "--name-only", "0250f12^", "0250f12",
+         "--", "src/autoforge/af_ir", "ir.schema.json"],
         cwd=str(REPO), capture_output=True, text=True,
     )
-    assert out.stdout.strip() == "", f"IR 面被改动了：{out.stdout}"
+    assert out.stdout.strip() == "", f"批0 改动了 IR 面：{out.stdout}"
 
 
 def test_ma_adapter_untouched():
-    """批0 不改 MA：`af_adapters/ma.py` 不在改动面。"""
+    """批0 不改 MA：`af_adapters/ma.py` 不在改动面（同上，量批0 自己那一笔）。"""
     import subprocess
 
     out = subprocess.run(
-        ["git", "diff", "--name-only", "HEAD", "--", "src/autoforge/af_adapters/ma.py"],
+        ["git", "diff", "--name-only", "0250f12^", "0250f12",
+         "--", "src/autoforge/af_adapters/ma.py"],
         cwd=str(REPO), capture_output=True, text=True,
     )
-    assert out.stdout.strip() == "", f"MA 适配器被改动了：{out.stdout}"
+    assert out.stdout.strip() == "", f"批0 改动了 MA 适配器：{out.stdout}"
 
 
 # ── ⑦ 红线：行尾／环境变量／路径泄露 ─────────────────────────────────────

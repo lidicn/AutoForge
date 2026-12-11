@@ -52,6 +52,7 @@ __all__ = [
     "ORDER_FILE_REL",
     "OUTPUT_CHANNELS",
     "OUTPUT_DEFAULT",
+    "OUTPUT_DEVICE_MAX_CHARS",
     "OUTPUT_WIRED",
     "RUN_STALE_S",
     "STATUS_CANCELLED",
@@ -199,18 +200,53 @@ def step_summary(step: Mapping[str, Any]) -> str:
     return f"{action} → {entity}" if entity else action
 
 
+#: AF-847：`output.device` 的长度上限——DB 侧设备名是短标签（"凯文知识小课堂"），64 字符
+#: 足够点名；再长几乎肯定是把整句要播的话塞进了设备名（错位使用），拒比静默截断好。
+OUTPUT_DEVICE_MAX_CHARS = 64
+
+
+def _output_device(raw: Mapping[str, Any]) -> str:
+    """`output.device`（别名 `device_id`）归一：空＝不点名；两别名冲突/过长 ⇒ 拒。
+
+    ⛔ 不查"这台设备存不存在"——那是 DB 的活（`DEVICE_UNRESOLVED`/`DEVICE_AMBIGUOUS`），
+    AF 这一层只做形状校验，避免把"名字写错"记成"已点名"。
+    """
+    left = str(raw.get("device") or "").strip()
+    right = str(raw.get("device_id") or "").strip()
+    if left and right and left != right:
+        raise TaskOrderError(
+            f"output.device 与 output.device_id 不一致（{left!r} vs {right!r}）——"
+            "二者是同义别名，只写一个",
+            ORDER_BAD_SHAPE, 400,
+        )
+    device = left or right
+    if len(device) > OUTPUT_DEVICE_MAX_CHARS:
+        raise TaskOrderError(
+            f"output.device 过长（{len(device)} 字符 > {OUTPUT_DEVICE_MAX_CHARS}）——"
+            "这里只点名设备（如「凯文知识小课堂」），要说的话请写 output.text",
+            ORDER_BAD_SHAPE, 400,
+        )
+    return device
+
+
 def output_block(output: Mapping[str, Any] | None, *, kind: str = "control") -> dict[str, Any]:
-    """`output` 归一：`{channels:[…], room, text, kind}`。
+    """`output` 归一：`{channels:[…], room, device, text, kind}`。
 
     - `channels` 缺省＝`OUTPUT_DEFAULT`（tts＋bark：TTS 主、bark 兜底——设计稿 §四.2-6b）；
     - ⛔ 不认识的通道拒收（静默忽略＝用户以为会收到推送）；
-    - `kind="query"`（查询型）**必须**至少一个**已接线**通道，否则创建被拒（红线③哑任务）。
+    - `kind="query"`（查询型）**必须**至少一个**已接线**通道，否则创建被拒（红线③哑任务）；
+    - AF-847：`device`（别名 `device_id`）＝点名哪台设备出声，缺省空＝不点名。
+      ⛔ 这里**不做**设备解析（解析在 DB，`DEVICE_UNRESOLVED`/`DEVICE_AMBIGUOUS` 由 DB 判），
+      只做"名字像不像一个设备名"的形状校验；两个别名同时给且不一致 ⇒ 拒（不替用户猜）。
     """
     raw = dict(output or {})
-    unknown = set(raw) - {"channels", "room", "text", "kind"}
+    unknown = set(raw) - {"channels", "room", "device", "device_id", "text", "kind"}
     if unknown:
-        raise TaskOrderError(f"output 有未声明的键：{sorted(unknown)}（只认 channels/room/text/kind）",
-                             ORDER_BAD_SHAPE, 400)
+        raise TaskOrderError(
+            f"output 有未声明的键：{sorted(unknown)}（只认 channels/room/device/device_id/text/kind）",
+            ORDER_BAD_SHAPE, 400,
+        )
+    device = _output_device(raw)
     channels_raw = raw.get("channels")
     channels = [str(c) for c in (channels_raw if isinstance(channels_raw, (list, tuple)) else OUTPUT_DEFAULT)] \
         if channels_raw is not None else list(OUTPUT_DEFAULT)
@@ -228,6 +264,8 @@ def output_block(output: Mapping[str, Any] | None, *, kind: str = "control") -> 
     block = {
         "channels": deduped,
         "room": str(raw.get("room") or "").strip(),
+        #: AF-847：点名设备（空＝不点名，由 DB 按 room/默认策略选）
+        "device": device,
         "text": str(raw.get("text") or "").strip(),
         "kind": kind_text,
         #: 每通道的现读接线状态：`wired`／`unwired`／`read`（⛔ 无设施不许自称已发）

@@ -802,6 +802,7 @@ class AfMqttBridge:
         room: str = "",
         source: str = "autoforge",
         priority: int = 1,
+        device: str = "",
     ) -> dict[str, Any]:
         """经桥的 client 向 `butler/inbox/speak` 发一条播报（DB §3 最小载荷，QoS1 不 retain）。
 
@@ -821,6 +822,11 @@ class AfMqttBridge:
         }
         if room:
             payload["room"] = str(room)
+        # AF-847（2026-12-12）：`device`＝点名哪台设备出声（如"凯文知识小课堂"）。
+        # 线缆契约（DB 侧）：`device` 为可选键，**空/缺省＝不点名**（DB 按 room/默认策略选）；
+        # ⛔ 空串不再上线缆——一个 `"device": ""` 在 DB 侧会被当成"点了台无名设备"。
+        if device:
+            payload["device"] = str(device)
         try:
             _raise_if_refused(
                 _mqtt.publish(self.client, self.SPEAK_TOPIC, payload, qos=1, retain=False),

@@ -14,9 +14,9 @@ import json
 import re
 import time
 import uuid
-from typing import Any
+from typing import Any, Mapping
 
-from .af_ir import IR_VERSION, MAX_EXPR_DEPTH, load_graph
+from .af_ir import IR_VERSION, MAX_EXPR_DEPTH, load_graph, normalize_weekdays
 from .af_spec import SpecError
 
 __all__ = [
@@ -524,12 +524,34 @@ def _resolve_trigger(when: dict[str, Any], resolved: dict[str, str], catalog: An
     """
     t_type = when.get("type", "state")
 
+    # AF-847（2026-12-12）：`when.weekdays` 过去被这张表静默丢掉（键在、没人读＝静默失效）。
+    # 现在接到 `Trigger.weekdays`；⛔ 只对 time 有意义，写在别的触发器上当场拒（不静默丢）。
+    if "weekdays" in when and t_type != "time":
+        raise DraftError(
+            "E_INVALID_WHEN",
+            f"when.weekdays 只能用于 time 触发器，收到 type={t_type!r}"
+            "——写在其它触发器上星期过滤不会生效（静默失效），请改成 time 或另处表达",
+            fix={"example": {"when": {"type": "time", "at": "07:00", "weekdays": [0, 1, 2, 3, 4]}}},
+        )
+
     # 无实体触发器：只透传时间/事件相关字段，不做实体解析。
     if t_type in ("sun", "time", "event"):
         trigger: dict[str, Any] = {"type": t_type}
         for key in ("at", "event", "offset", "before", "after", "tz"):
             if key in when:
                 trigger[key] = when[key]
+        if "weekdays" in when:
+            try:
+                normalized = normalize_weekdays(when["weekdays"])
+            except ValueError as exc:
+                raise DraftError(
+                    "E_INVALID_WHEN",
+                    f"when.weekdays 不合法：{exc}（口径：0=周一 … 6=周日，与 date.weekday() 同义）",
+                    fix={"example": {"weekdays": [0, 1, 2, 3, 4]}, "range": "0=周一 … 6=周日"},
+                ) from exc
+            # 键存在但空数组 ⇒ 全周；归一成"不写这个键"，语义只有一种（None=每天）。
+            if normalized is not None:
+                trigger["weekdays"] = list(normalized)
         return trigger
 
     # group 触发器：递归解析其中的子触发器。
@@ -560,6 +582,126 @@ def _resolve_trigger(when: dict[str, Any], resolved: dict[str, str], catalog: An
     return trigger
 
 
+#: AF-847：意图侧比较算子（与 `af_ir.expr._CMP_OPS` 同一族；这里只做"是不是比较算子"的判断）
+_CMP_KEYS = ("eq", "ne", "lt", "lte", "gt", "gte")
+
+
+def _fn_names() -> list[str]:
+    """当前内置函数名（单一真值源＝`af_ir.expr.FUNCTIONS`，不在起草层另抄一份）。"""
+    from .af_ir.expr import FUNCTIONS
+
+    return sorted(FUNCTIONS)
+
+
+def _resolve_operand(
+    val: Any, resolved: dict[str, str], catalog: Any, _depth: int = 0
+) -> dict[str, Any]:
+    """意图侧操作数 → IR operand（`{"var"}` / `{"const"}` / `{"fn"}`）。
+
+    AF-847：此前起草层只认 `{"var": ...}`，`{"fn": "time_between", ...}` 无处可写 ⇒
+    `{"time_between": {...}}` 只在"比较算子"分支里被当成 `lt` 之流，报出
+    「需要 const 右值」——而真正的病是**这层没有函数算子**（黑盒 W26 的被卡点）。
+    现在三种形态都收：`{"var"/"entity"}`（实体名解析同一口径）、`{"const"}`、
+    `{"fn": 名, "args": [...]}`（名字查 `FUNCTIONS` 白名单，未知即拒）；裸标量按常量。
+    """
+    if _depth > MAX_EXPR_DEPTH:
+        raise DraftError("E_INVALID_EXPR", f"条件表达式嵌套超过上限 {MAX_EXPR_DEPTH}")
+    if isinstance(val, Mapping):
+        if "fn" in val:
+            name = str(val.get("fn") or "").strip()
+            known = _fn_names()
+            if name not in known:
+                raise DraftError(
+                    "E_INVALID_EXPR",
+                    f"表达式算子 `{name}` 不存在（可用函数：{', '.join(known)}）",
+                    fix={"functions": known},
+                )
+            args = val.get("args") or []
+            if not isinstance(args, (list, tuple)):
+                raise DraftError(
+                    "E_INVALID_EXPR",
+                    f"函数 `{name}` 的 args 必须是数组，收到 {args!r}",
+                    fix={"example": {"fn": name, "args": []}},
+                )
+            return {
+                "fn": name,
+                "args": [_resolve_operand(a, resolved, catalog, _depth + 1) for a in args],
+            }
+        # ⚠️ 顺序必须 var/entity 先于 const：比较写法 `{"gte": {"var": ..., "const": 28}}`
+        # 里**同一个 dict 同时带 var 和 const**——先查 const 会把整只右值当成左操作数，
+        # 编出 `gte(const 28, const 28)` 这种恒真式（G2 判据当场抓到的回归）。
+        if "var" in val or "entity" in val:
+            var_name = val.get("var") or val.get("entity")
+            entity_id = _resolve_entity(var_name, catalog)
+            resolved[var_name] = entity_id
+            vtype = val.get("type", "string")
+            if _var_already_namespaced(var_name):
+                return {"var": var_name, "type": vtype}
+            return {"var": f"entity.{entity_id}", "type": vtype}
+        raise DraftError(
+            "E_INVALID_EXPR",
+            f"无法解析操作数：{val!r}（要 var/entity 引用、const 常量，或 {{\"fn\": 名, \"args\": [...]}}）",
+        )
+    if isinstance(val, (str, int, float, bool)):
+        return {"const": val}
+    raise DraftError("E_INVALID_EXPR", f"无法解析操作数：{val!r}")
+
+
+def _resolve_fn_predicate(
+    name: str, val: Any, resolved: dict[str, str], catalog: Any, _depth: int
+) -> dict[str, Any]:
+    """把 `{"time_between": ...}` 这类**函数谓词**编成 `eq(fn, true)`。
+
+    收三种写法（黑盒最自然的三种手写形状）：
+      1. `{"time_between": [{"var": "context.trigger_time"}, {"const": "12:00"}, {"const": "14:30"}]}`
+         —— 列表＝按位置给参数（裸字符串/数字自动当常量）；
+      2. `{"time_between": {"args": [...]}}` —— 显式 args；
+      3. `{"time_between": {"var": "context.trigger_time", "args": ["12:00", "14:30"]}}`
+         —— 首个主语写在 `var`，其余按位补进 args（"主语 + 参数"读法）。
+    """
+    if isinstance(val, Mapping):
+        head = val.get("var") or val.get("entity")
+        args_raw = val.get("args")
+        if args_raw is None and head is not None:
+            # 只有主语、没 args：多数是漏了参数，交给 FUNCTIONS 的个数闸报（比这里猜好）
+            args_raw = []
+        if not isinstance(args_raw, (list, tuple)):
+            raise DraftError(
+                "E_INVALID_EXPR",
+                f"`{name}` 需要参数数组：写 {{\"{name}\": [操作数, ...]}} 或 "
+                f"{{\"{name}\": {{\"var\": 主语, \"args\": [操作数, ...]}}}}，收到 {val!r}",
+            )
+        head_operand = ({"var": head, "type": val.get("type", "string")}
+                        if head is not None else None)
+        operands = ([head_operand] if head_operand is not None else []) + list(args_raw)
+    elif isinstance(val, (list, tuple)):
+        operands = list(val)
+    else:
+        raise DraftError(
+            "E_INVALID_EXPR",
+            f"`{name}` 需要参数数组（或 {{\"var\": 主语, \"args\": [操作数, ...]}}），收到 {val!r}",
+        )
+    from .af_ir.expr import FUNCTIONS
+
+    low, high, _impl = FUNCTIONS[name]
+    if len(operands) < low or (high is not None and len(operands) > high):
+        bound = str(low) if high == low else f"{low}.." + ("∞" if high is None else str(high))
+        raise DraftError(
+            "E_INVALID_EXPR",
+            f"`{name}` 参数个数应为 {bound}，收到 {len(operands)} 个：{operands!r}",
+            fix={"example": {"time_between": [
+                {"var": "context.trigger_time"}, "12:00", "14:30"]}},
+        )
+    return {
+        "op": "eq",
+        "left": {
+            "fn": name,
+            "args": [_resolve_operand(o, resolved, catalog, _depth + 1) for o in operands],
+        },
+        "right": {"const": True},
+    }
+
+
 def _resolve_expr(
     expr: dict[str, Any], resolved: dict[str, str], catalog: Any, _depth: int = 0
 ) -> dict[str, Any]:
@@ -582,6 +724,10 @@ def _resolve_expr(
     for op in _UNARY:
         if op in expr:
             val = expr[op]
+            # AF-847：`{"truthy": {"fn": "time_between", "args": [...]}}` 也收——
+            # 生产 IR 里 `truthy(fn ...)` 是既有写法（af_ask_purifier 线上形状），起草层不该更窄。
+            if isinstance(val, Mapping) and "fn" in val:
+                return {"op": op, "value": _resolve_operand(val, resolved, catalog, _depth + 1)}
             # 体验者 AF-009：意图里 `when`/`do` 用 `{"entity": ...}`，一元谓词却只认
             # `{"var": ...}`——同一份意图两套字段名。这里接受 `entity` 作为别名
             # （语义完全相同：都是"要解析的实体名/ID"），⛔ 不扩 IR 词汇表：
@@ -617,24 +763,75 @@ def _resolve_expr(
             args = [_resolve_expr(sub, resolved, catalog, _depth + 1) for sub in expr[op]]
             return {"op": op, "args": args}
 
+    # 顶层显式函数谓词：{"fn": "time_between", "args": [...]}（AF-847）
+    if "fn" in expr:
+        name = str(expr.get("fn") or "").strip()
+        known = _fn_names()
+        if name not in known:
+            raise DraftError(
+                "E_INVALID_EXPR",
+                f"表达式算子 `{name}` 不存在（可用函数：{', '.join(known)}）",
+                fix={"functions": known},
+            )
+        return _resolve_fn_predicate(name, expr, resolved, catalog, _depth)
+
     # 比较条件：{"lt": {"var": "xxx", "const": 200}}
     for op, val in expr.items():
-        if isinstance(val, dict) and "var" in val:
-            var_name = val["var"]
-            entity_id = _resolve_entity(var_name, catalog)
-            resolved[var_name] = entity_id
-            vtype = val.get("type", "numeric")
-            if _var_already_namespaced(var_name):
-                left = {"var": var_name, "type": vtype}
-            else:
-                left = {"var": f"entity.{entity_id}", "type": vtype}
-            if "const" not in val:
+        if op in _CMP_KEYS:
+            if not isinstance(val, Mapping):
                 raise DraftError(
                     "E_INVALID_EXPR",
-                    f"比较条件 `{op}` 需要 const 右值（一元状态请用 is_on/is_off 等）：{val!r}",
+                    f"比较算子 `{op}` 需要 {{\"var\": ..., \"const\": ...}}，收到 {val!r}",
+                    fix={"example": {op: {"var": "照度", "const": 200, "type": "numeric"}}},
                 )
-            right = {"const": val["const"]}
+            left = _resolve_operand(val, resolved, catalog, _depth + 1)
+            # 比较的左值缺省仍是 numeric（与既有口径一致：`{"lt": {"var": "照度", "const": 200}}`
+            # 不写 type 也按数值比，⛔ 不许因为走通用操作数解析就把它降级成 string）。
+            if "type" not in val and "var" in left:
+                left["type"] = "numeric"
+            if "const" in val:
+                right = {"const": val["const"]}
+            elif "right" in val:
+                right = _resolve_operand(val["right"], resolved, catalog, _depth + 1)
+            else:
+                # AF-847：这里原先对"带 var、没 const"一律报「需要 const 右值」——
+                # 于是 `{"time_between": {...}}`（函数谓词）被误诊成"比较算子缺右值"。
+                # 现在函数谓词走上面的 `_resolve_fn_predicate`，这条只留给**真缺右值**的比较，
+                # 文案直接点名缺什么、怎么补。
+                raise DraftError(
+                    "E_INVALID_EXPR",
+                    f"比较算子 `{op}` 缺右值：写 {{\"{op}\": {{\"var\": ..., \"const\": 值}}}}"
+                    f"（要拿函数结果比，请写 {{\"{op}\": {{\"fn\": 名, \"args\": [...]}}}} 再加 const）",
+                    fix={"example": {op: {"var": "照度", "const": 200, "type": "numeric"}}},
+                )
             return {"op": op, "left": left, "right": right}
+
+    # 函数谓词简写：{"time_between": [...]} / {"random": ...}（名字取自 FUNCTIONS 白名单）
+    from .af_ir.expr import FUNCTIONS
+
+    for op, val in expr.items():
+        if op in FUNCTIONS:
+            return _resolve_fn_predicate(op, val, resolved, catalog, _depth)
+
+    # 走到这里＝这个名字既不是逻辑/一元/比较算子，也不是内置函数。
+    # AF-847：⛔ 不许再退化成一个笼统的「无法解析」，也不许报成"缺 const"——
+    # 直接点名"算子不存在"，并把可用清单回给 agent（可机读 fix）。
+    if expr:
+        first_op = str(next(iter(expr)))
+        from .af_ir.expr import FUNCTIONS as _FUNCS
+
+        raise DraftError(
+            "E_INVALID_EXPR",
+            f"表达式算子 `{first_op}` 不存在（可用：逻辑 and/or/not、比较 "
+            f"{'/'.join(_CMP_KEYS)}、一元 is_on/is_off/is_home/is_not_home/truthy，"
+            f"以及内置函数 {', '.join(sorted(_FUNCS))}）",
+            fix={
+                "logic": ["and", "or", "not"],
+                "compare": list(_CMP_KEYS),
+                "unary": ["is_on", "is_off", "is_home", "is_not_home", "truthy"],
+                "functions": sorted(_FUNCS),
+            },
+        )
     raise DraftError("E_INVALID_EXPR", f"无法解析条件表达式: {expr}")
 
 

@@ -247,6 +247,12 @@
         },
         "offset": { "type": "string" },
         "at": { "type": "string" },
+        "weekdays": {
+          "description": "AF-847：仅 time 触发消费。0=周一 … 6=周日（与 Python date.weekday() 同义）；缺省/空数组＝全周（每天）",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0, "maximum": 6 }
+        },
         "op": { "enum": ["and", "or"] },
         "sources": {
           "type": "array",
@@ -269,6 +275,13 @@
         {
           "if": { "properties": { "type": { "const": "time" } }, "required": ["type"] },
           "then": { "required": ["at"] }
+        },
+        {
+          "if": {
+            "properties": { "type": { "enum": ["state", "sun", "group", "event"] } },
+            "required": ["type"]
+          },
+          "then": { "not": { "required": ["weekdays"] } }
         },
         {
           "if": { "properties": { "type": { "const": "group" } }, "required": ["type"] },

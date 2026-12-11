@@ -42,6 +42,7 @@ from .models import (
     VarDecl,
     is_supported_ir_version,
     load_automation,
+    normalize_weekdays,
     load_graph,
     validate_automation,
 )
@@ -72,6 +73,7 @@ __all__ = [
     "Graph",
     "Node",
     "Trigger",
+    "normalize_weekdays",
     "VarDecl",
     "AskSpec",
     "AskAnswer",

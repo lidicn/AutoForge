@@ -7,8 +7,12 @@
 - 表达式是**纯函数**：无副作用、不读时钟、不调适配器，可在编译期与仿真期重复求值。
   时间函数（`time_*`）作用于**显式传入的 ISO 时间戳**（如 `vars.last_motion`、快照的
   `last_changed`），"何时算"由调用方注入，表达式本身不取墙钟——红线不破。
+  （唯一例外：`random()` 读熵，见下一条。）
 - **函数白名单**（v1.0.0）：operand 第三形态 `{"fn": "<名>", "args": [...]}`，只能调用
   `FUNCTIONS` 注册表内的纯函数（math / string / time / list 四族），不支持任意代码。
+  AF-847 起加 `random()`（0 参，`[0, 1)`）：它是**唯一非纯函数**——不读时钟但读熵。
+  确定性风险如实披露：默认真机不可复现；仿真可用 `use_random_seed(seed)` 注入种子源
+  换取可复现（判据同理）。
 - **资源上限**（防 DoS）：求值深度 `MAX_EXPR_DEPTH`、单次求值节点数 `MAX_EXPR_NODES`
   双硬顶，超限即 `ExprError`——编译期 `check_expr` 与运行期 `evaluate` 同一套上限。
 - **异常收口（不变量）**：求值层只允许抛 `ExprError` / `UnknownEntity`。executor 的 soft-fail
@@ -20,11 +24,14 @@
 from __future__ import annotations
 
 import math
+import random as _random
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 
 from ..af_state import UnknownEntity
 from ..af_time import load_tz
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 __all__ = [
     "ExprError",
@@ -38,6 +45,8 @@ __all__ = [
     "check_expr_depth",
     "collect_entity_refs",
     "collect_var_refs",
+    "use_random_seed",
+    "set_random_source",
 ]
 
 # HA 常见"开/关"字面量（多 domain 归一）
@@ -219,6 +228,55 @@ def _fn_time_between(args: list[Any]) -> bool:
     return minutes >= start or minutes < end  # 跨午夜（如 22:00-07:00）
 
 
+#: AF-847：`random()` 的取样源。缺省＝进程级 `random.random()`（**真机不可复现，属设计内**）；
+#: 仿真/判据用 `use_random_seed(seed)` 注入 `random.Random(seed).random` 换取可复现。
+#: 用 ContextVar 而不是模块级可变量：executor 里跑的是并发实例，一次注入不该串到隔壁。
+_random_source: ContextVar[Callable[[], float] | None] = ContextVar(
+    "af_expr_random_source", default=None
+)
+
+
+@contextmanager
+def use_random_seed(seed: Any) -> Iterator[None]:
+    """在 with 块内把 `random()` 绑到 `random.Random(seed)`（仿真可复现）。
+
+    **确定性风险如实披露**：同一 seed 下仿真逐次可复现；真机（未注入）不可复现——
+    同一份 IR 每次可能走不同分支。要"每次都能判"的分叉，⛔ 别用 `random()`，
+    用 `time_between`／`time_weekday` 这类可判定的量；`random()` 只用于"随机挑一个"。
+    """
+    token = _random_source.set(_random.Random(seed).random)
+    try:
+        yield
+    finally:
+        _random_source.reset(token)
+
+
+def set_random_source(source: Callable[[], float] | None) -> None:
+    """替换/清空 `random()` 取样源（None＝恢复系统熵）。判据用它验越界守卫。"""
+    _random_source.set(source)
+
+
+def _fn_random(args: list[Any]) -> float:
+    """`random()`：返回 `[0, 1)` 浮点。
+
+    表达层**没有算术算子**（无 mul/add），所以分叉用比较链写：`lt(random(), 0.5)`＝抛硬币；
+    多路选一用逐段上界：`random()<1/3 → A`，`<2/3 → B`，否则 `C`。⛔ 别指望 `random()*n`
+    （那要算术算子，表里没有——写了会在 `check_expr` 报"未知函数 mul"）。
+    """
+    source = _random_source.get() or _random.random
+    value = source()
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or not 0.0 <= float(value) < 1.0
+    ):
+        # 注入源越界（或被别处误接到 0..100）时⛔ 不许把越界值喂进 floor/clamp 分支——
+        # 那会让"随机挑第 N 个"静默越界，这里当场收口成 ExprError（与异常收口不变量一致）。
+        raise ExprError(f"random() 取样源返回 {value!r}，必须在 [0, 1) 之间")
+    return float(value)
+
+
 #: name -> (min_args, max_args(None=不限), 实现)
 FUNCTIONS: dict[str, tuple[int, int | None, Callable[[list[Any]], Any]]] = {
     # math
@@ -245,6 +303,8 @@ FUNCTIONS: dict[str, tuple[int, int | None, Callable[[list[Any]], Any]]] = {
     "time_minute": (1, 1, lambda a: _as_iso(a[0], "time_minute").minute),
     "time_weekday": (1, 1, lambda a: _as_iso(a[0], "time_weekday").weekday()),  # 0=周一 … 6=周日
     "time_between": (3, 3, _fn_time_between),
+    # random（AF-847：唯一非纯函数——取样源可注入，见 use_random_seed；分叉写比较链）
+    "random": (0, 0, _fn_random),
     # list
     "first": (1, 1, lambda a: (_as_list(a[0], "first") or _raise("first() 空数组"))[0]),
     "last": (1, 1, lambda a: (_as_list(a[0], "last") or _raise("last() 空数组"))[-1]),

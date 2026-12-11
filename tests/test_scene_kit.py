@@ -46,7 +46,10 @@ FROZEN = {
     # 场景契约不变量（每步独立过 grant／uses 每 run 一次／档位不落 IR）零改动，
     # 本测试 §契约不变量 各腿照旧全绿，冻结哈希随批更新。
     # AF-846（2026-12-11）：订单双播报通道互斥闸（assert_single_speak_channel＋原生朗读词表 notify.*/tts.*）——场景契约不变量（每步独立过 grant／uses 每 run 一次／档位不落 IR）零改动，冻结哈希随批更新。
-    "src/autoforge/af_task_order.py": "fec37da39ac9905589809386",
+        # AF-847（2026-12-12）：随批新增 _output_device/device 键（订单播报 device 路由）＋
+    # AF-846 双播报闸本就在此文件——场景契约不变量（每步独立过 grant／uses 每 run 一次／
+    # 档位不落 IR）零改动，冻结哈希随批更新（AF-838 先例）。
+    "src/autoforge/af_task_order.py": "b78f6ee9a2c3b052a47c16c4",
 }
 
 

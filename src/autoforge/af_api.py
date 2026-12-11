@@ -273,6 +273,10 @@ class OrderOutputBody(BaseModel):
 
     channels: list[str] = []
     room: str = ""
+    #: AF-847：点名哪台设备出声（如「凯文知识小课堂」）；空＝不点名。`device_id` 是同义别名
+    #: （服务层 `output_block` 归一，两别名冲突即 400）。
+    device: str = ""
+    device_id: str = ""
     text: str = ""
     kind: str = "control"
 

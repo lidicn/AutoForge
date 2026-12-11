@@ -1801,9 +1801,12 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
         "留痕进审计。**一次性**语义——⛔ 没有 every/repeat/cron（要重复请写自动化，Q6 判例）。"
         "参数：action(必填 create/list/cancel/receipts)；"
         "create：steps(list 必填，每步 {adapter,action,params})＋grant_id(必填：每步过执行授权)"
-        "＋at(epoch 秒) 或 delay_s(相对延时) 二选一＋output({channels,[tts|bark|mimo],room,text,kind})"
+        "＋at(epoch 秒) 或 delay_s(相对延时) 二选一＋output({channels,[tts|bark|mimo],room,device,text,kind})"
         "＋agent(缺省取当前主体)；list：活动池；cancel：order_id＋reason；receipts：终态留痕（含已销单）。"
         "查询型任务 output 必须有一条已接线通道（bark 现读未接线）。"
+        "output.device（别名 device_id）＝点名哪台设备出声（如「凯文知识小课堂」），空＝不点名；"
+        "⛔ 设备是否存在由 DB 判（DEVICE_UNRESOLVED/DEVICE_AMBIGUOUS），AF 只原样过线缆，"
+        "回执里 device_passthrough 未收到 DB 回执前恒为 pending。"
         "⛔ 一单只准一条播报通道：steps 里含设备原生朗读（notify.*／tts.*）时，output.channels "
         "不许再含 tts（DB 合成），否则同一句话会播两遍（拒单码 TASK_ORDER_DOUBLE_SPEAK_CHANNEL，"
         "修法：二选一——删掉朗读步只留 output.text，或把 channels 里的 tts 去掉）。",
@@ -1818,7 +1821,8 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
                 "at": {"type": "number", "description": "绝对时间点（epoch 秒）"},
                 "delay_s": {"type": "number", "description": "相对延时（秒）；与 at 二选一"},
                 "output": {"type": "object",
-                           "description": "{channels:[tts|bark|mimo], room, text, kind:control|query}"},
+                           "description": "{channels:[tts|bark|mimo], room, device(别名 device_id，空=不点名), "
+                                          "text, kind:control|query}"},
                 "agent": {"type": "string", "description": "执行主体（缺省＝当前令牌主体）"},
                 "order_id": {"type": "string", "description": "取消时的目标单号"},
                 "reason": {"type": "string", "description": "取消原因（进留痕）"},

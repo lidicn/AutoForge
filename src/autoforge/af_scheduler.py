@@ -995,6 +995,12 @@ class Scheduler:
                     )
                     continue
                 rule_key = f"{auto.id}:{node.id}"
+                # AF-847（2026-12-12）：`when.weekdays` 此前是静默失效的键（写在订单/草稿上
+                # 没人读）。这里在钟点命中之后再加一道星期过滤：0=周一 … 6=周日（Python
+                # `date.weekday()` 同义）；`None`/空数组＝全周。⛔ 不命中就 `continue`，
+                # 不记 fire（当天该不响就不响，不是失败）。
+                if trig.weekdays is not None and now.weekday() not in trig.weekdays:
+                    continue
                 # mimo FireRecorder: 落盘记账防重启重放；无 recorder 时回退内存态
                 if self.fire_recorder is not None:
                     lease = self.fire_recorder.try_begin(rule_key)

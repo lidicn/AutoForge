@@ -398,7 +398,9 @@ def test_real_repo_correlation_id_asymmetry_is_on_the_books(real):
     """信封侧有 trace_id、HTTP 请求侧没有——这个不对称是登记过的现状，不是漏读。"""
     # v1.29.0 第二批 +1：任务单 output 的 TTS 交付在 `af_service._deliver_order_output` 里
     # 用 `trace_id="order:<id>"` 调 `publish_speak`（走同一条桥方法，⛔ 新造面）⇒ 7→8。
-    assert len(real["env"]) == 8
+    # AF-847（2026-12-12）+1：同一条腿补 `device` 透传时把 trace_id 改成 dict 形参展开
+    # （`speak_kwargs`）⇒ AST 计数面按新形状多认 1 枚站点 ⇒ 8→9（trace_id 语义零改动）。
+    assert len(real["env"]) == 9
     assert len({e["path"] for e in real["env"]}) == 4
     paths = {e["path"] for e in real["env"]}
     assert "src/autoforge/af_mqtt_bridge.py" in paths

@@ -242,6 +242,31 @@ def check_ir_depth(data: Any, where: str) -> None:
 # ─────────────────────────────────────────────────────────────────────
 
 
+def normalize_weekdays(value: Any) -> tuple[int, ...] | None:
+    """time 触发器的星期过滤归一（AF-847：`when.weekdays` 从静默丢弃变真字段）。
+
+    语义（与 Python `date.weekday()` 一致，0=周一 … 6=周日）：
+    - `None`／缺省／**空数组** ⇒ `None`＝全周（无过滤）；
+    - 元素必须是 0-6 的整数（`True`/`False` 这类布尔不算，避免 `weekdays: [true]` 被
+      当成"周一"这种静默错位）；越界／非整数一律 `ValueError`——**fail-closed**，
+      不静默丢元素：写在周几就跑在哪天，是这张卡要杀掉的那类"键在但没人读"的近亲。
+    - 去重保序（`[1, 1, 3]` → `(1, 3)`），输出元组便于 Trigger 保持不可变。
+    """
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise ValueError(f"weekdays 必须是 0-6 整数数组，收到 {value!r}")
+    out: list[int] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ValueError(f"weekdays 元素必须是 0-6 的整数，收到 {item!r}")
+        if not 0 <= item <= 6:
+            raise ValueError(f"weekdays 元素越界（只能是 0=周一 … 6=周日），收到 {item!r}")
+        if item not in out:
+            out.append(item)
+    return tuple(out) or None
+
+
 @dataclass(frozen=True)
 class Trigger:
     """`on` 节点的触发源。
@@ -249,7 +274,7 @@ class Trigger:
     类型：
         state —— 实体状态跃变（`to`/`from`），可叠加 `for` 做持续条件
         sun   —— 太阳历事件（sunrise/sunset，可带 offset）
-        time  —— 定时（`at` = "HH:MM"）
+        time  —— 定时（`at` = "HH:MM"），可带 `weekdays` 限定星期（AF-847）
         group —— 多源组合（and/or），避免图膨胀
     """
 
@@ -262,6 +287,21 @@ class Trigger:
     at: str | None = None
     op: str | None = None
     sources: tuple["Trigger", ...] = ()
+    #: AF-847：仅 `time` 触发消费。0=周一 … 6=周日；`None`＝每天（全周）。
+    weekdays: tuple[int, ...] | None = None
+
+    def __post_init__(self) -> None:
+        normalized = normalize_weekdays(self.weekdays)
+        if normalized != self.weekdays:
+            # frozen dataclass：`setattr` 走 object.__setattr__（构造期一次性归一）
+            object.__setattr__(self, "weekdays", normalized)
+        if self.weekdays is not None and self.type != "time":
+            # ⛔ 不许"写在非 time 触发器上、没人读"——那是本卡要杀的静默失效；
+            # 结构闸（IR schema）在 build 期同样拒，这里对**早于闸入库**的旧归档兜底。
+            raise ValueError(
+                f"weekdays 只能用于 time 触发器（收到 type={self.type!r}）——"
+                "否则星期过滤会静默失效，请把触发器改成 type=\"time\" 或在别处表达"
+            )
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], _depth: int = 0) -> "Trigger":
@@ -280,6 +320,7 @@ class Trigger:
             sources=tuple(
                 cls.from_dict(s, _depth=_depth + 1) for s in data.get("sources", ())
             ),
+            weekdays=normalize_weekdays(data.get("weekdays")),
         )
 
     def entity_ids(self, _depth: int = 0) -> set[str]:

@@ -4197,17 +4197,29 @@ def _deliver_order_output(store: "GraphStore | None", order: Mapping[str, Any]) 
     - `mimo` → **读面**：`/api/orders` 可查即为达成（不假装是推送）
     - `bark` → **未接线**：仓内 grep 0 命中，落占位＋`unwired`；它是设计稿里的**兜底**通道，
       所以 TTS 失败时这条链当前是断的——回执里显式带 `fallback_unavailable`
+    - AF-847：`output.device` 原样带过线缆（`publish_speak(device=…)`，空＝不传）；
+      AF 这层看不到 DB 的设备解析结果 ⇒ 回执 `device_passthrough` 未收到 DB 回执前是
+      `pending`，DB 若回 `outcome=rejected`＋码就如实上浮成 `failed`（⛔ 不吞码）。
     """
     block = order.get("output") if isinstance(order.get("output"), Mapping) else {}
     channels = list(block.get("channels") or [])
     text = str(block.get("text") or "").strip() or _order_default_text(order)
     room = str(block.get("room") or "")
+    # AF-847（2026-12-12）：`output.device`＝"点名哪台设备出声"（如"凯文知识小课堂"），
+    # 空＝不点名（由 DB 按 room/默认策略选）。⛔ AF 不做设备解析——那一步在 DB 侧
+    # （`DEVICE_UNRESOLVED`/`DEVICE_AMBIGUOUS` 由 DB 判）；AF 只负责把点名原样带过线缆，
+    # 并把"过线缆后有没有被接受"如实记在 `device_passthrough`。
+    device = str(block.get("device") or "").strip()
     out: list[dict[str, Any]] = []
     tts_failed = False
     for channel in channels:
         wired = OUTPUT_WIRED.get(channel, "unwired")
         if channel == "tts":
-            entry = {"channel": "tts", "wired": wired, "room": room, "text": text}
+            entry = {"channel": "tts", "wired": wired, "room": room, "text": text,
+                     "device": device,
+                     # 现读事实：MQTT 这条腿是**单向**的（publish 成功≠DB 认了这台设备）
+                     # ⇒ 未回执前只能是 `pending`；⛔ 不许写成"已点名到设备"。
+                     "device_passthrough": "pending" if device else "unspecified"}
             try:
                 from . import af_mqtt_bridge
 
@@ -4216,19 +4228,38 @@ def _deliver_order_output(store: "GraphStore | None", order: Mapping[str, Any]) 
                     entry.update({"status": "failed", "error": "no_bridge"})
                     tts_failed = True
                 else:
-                    res = bridge.publish_speak(
-                        trace_id=f"order:{order.get('order_id')}",
-                        text=text, room=room, source="autoforge",
-                    )
-                    ok = bool((res or {}).get("published", True)) if isinstance(res, dict) else True
+                    # AF-847：`device` 原样过线缆（⛔ 空串不传——DB 会当成"点了台无名设备"；
+                    # 老 `publish_speak` 没有 device 形参，关键字也不传保持旧调用形状）。
+                    speak_kwargs: dict[str, Any] = {
+                        "trace_id": f"order:{order.get('order_id')}",
+                        "text": text, "room": room, "source": "autoforge",
+                    }
+                    if device:
+                        speak_kwargs["device"] = device
+                    res = bridge.publish_speak(**speak_kwargs)
+                    data = res if isinstance(res, dict) else {}
+                    ok = bool(data.get("published", True)) if isinstance(res, dict) else True
                     entry.update({
                         "status": "sent" if ok else "failed",
-                        "trace_id": str((res or {}).get("trace_id") or "") if isinstance(res, dict) else "",
+                        "trace_id": str(data.get("trace_id") or ""),
                         # 播报**发出**不等于被听见（勿扰/播放吞话）——这是"未验证"的诚实标注
                         "verified": False,
                     })
-                    if not ok:
-                        entry["error"] = str((res or {}).get("code") or "not_published")
+                    # AF-847：DB 侧若回 `outcome=rejected`＋点名码（设备解析不到/多设备歧义），
+                    # **如实上浮**：⛔ 不许吞码、⛔ 不许因为 MQTT publish 成功就记 sent。
+                    outcome = str(data.get("outcome") or "").strip().lower()
+                    code = str(data.get("code") or "").strip()
+                    if outcome in ("rejected", "refused", "failed") or (not ok and code):
+                        entry.update({
+                            "status": "failed",
+                            "error": code or outcome or "rejected",
+                            "device_passthrough": f"rejected:{code}" if code else "rejected",
+                        })
+                        tts_failed = True
+                    elif outcome in ("accepted", "ok", "resolved"):
+                        entry["device_passthrough"] = "accepted"
+                    elif not ok:
+                        entry["error"] = code or "not_published"
                         tts_failed = True
             except Exception as exc:  # noqa: BLE001 —— 播报旁路失败⛔ 冒到执行链
                 entry.update({"status": "failed", "error": f"raised:{type(exc).__name__}"})
