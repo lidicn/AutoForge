@@ -46,6 +46,9 @@ __all__ = [
     "DUE_GRACE_S",
     "MAX_ORDERS_PER_AGENT",
     "MAX_STEPS",
+    "NATIVE_SPEAK_PREFIXES",
+    "NATIVE_SPEAK_SILENT",
+    "ORDER_DOUBLE_SPEAK_CHANNEL",
     "ORDER_FILE_REL",
     "OUTPUT_CHANNELS",
     "OUTPUT_DEFAULT",
@@ -59,7 +62,10 @@ __all__ = [
     "STATUS_RUNNING",
     "TaskOrderError",
     "TaskOrderStore",
+    "assert_single_speak_channel",
     "build_step_ir",
+    "is_native_speak_action",
+    "native_speak_steps",
     "output_block",
     "step_entity",
     "step_summary",
@@ -109,6 +115,7 @@ ORDER_STORE_CORRUPT = "TASK_ORDER_STORE_CORRUPT"
 ORDER_STORE_VERSION_MISMATCH = "TASK_ORDER_STORE_VERSION_MISMATCH"
 ORDER_STATE = "TASK_ORDER_STATE"
 ORDER_NO_TRIGGER_FIELD = "TASK_ORDER_NO_TRIGGER_FIELD"
+ORDER_DOUBLE_SPEAK_CHANNEL = "TASK_ORDER_DOUBLE_SPEAK_CHANNEL"
 
 #: 单子/单步禁用的字段：出现即拒（红线的**代码级**护栏，⛔ 靠文档自律）。
 #: 前六个＝"变相常驻"；后三个＝"触发面混淆"（任务不是自动化）。
@@ -118,6 +125,14 @@ FORBIDDEN_KEYS = frozenset(
         "trigger", "on", "events",
     }
 )
+
+#: 「设备原生朗读」类动作＝**设备自己念**：HA `notify.*`（录库 324 次成功调用的真面是
+#: `notify.send_message`，AF-837）与 `tts.*`（本地/云合成播报）。它与 `output.channels` 里的
+#: `tts`（**DB 合成**后从音箱出声）是两条**独立**通道 ⇒ 同文本并存就是两声。
+#: 判法按**域**收（服务名后段是设备/厂商自定义，⛔ 逐个枚举会漏），唯一例外是同域但不发声的
+#: `notify.persistent_notification`（只挂 UI 通知栏）。
+NATIVE_SPEAK_PREFIXES = ("notify.", "tts.")
+NATIVE_SPEAK_SILENT = frozenset({"notify.persistent_notification"})
 
 #: 订单账本是**整份覆盖写**，serve 的线程池 + 引擎线程会并发 ⇒ 模块级锁串行化读-改-写
 #: （与 `af_grant._GRANT_LOCK` 同一条理由：丢一笔"取消"就是取消没生效）。
@@ -230,6 +245,60 @@ def output_block(output: Mapping[str, Any] | None, *, kind: str = "control") -> 
             ORDER_NEEDS_OUTPUT, 400,
         )
     return block
+
+
+def is_native_speak_action(action: str) -> bool:
+    """这个动作会不会**让设备自己念字**（＝「设备原生朗读」通道）。"""
+    text = str(action or "").strip().lower()
+    if not text or text in NATIVE_SPEAK_SILENT:
+        return False
+    return text.startswith(NATIVE_SPEAK_PREFIXES)
+
+
+def native_speak_steps(steps: Sequence[Mapping[str, Any]]) -> list[str]:
+    """订单里走原生朗读通道的步（人话摘要，供拒单文案点名「第几步」）。"""
+    found: list[str] = []
+    for index, step in enumerate(steps):
+        if isinstance(step, Mapping) and is_native_speak_action(str(step.get("action") or "")):
+            found.append(f"第 {index + 1} 步 {step_summary(step)}")
+    return found
+
+
+def assert_single_speak_channel(steps: Sequence[Mapping[str, Any]],
+                                output: Mapping[str, Any] | None) -> None:
+    """AF-846（2026-12-11）：一单**只准一条播报通道**——原生朗读步 与 output 的 tts 互斥。
+
+    为什么硬拒而不是自动去掉一条：用户耳朵听到的是"同一句话说两遍"，而 agent 在回执里只
+    看到"两条通道都成功"；⛔ 静默替它删一条＝悄悄改掉用户要的播报方式，当场二选一
+    （改 steps 或改 channels），回执才和耳朵对得上。
+
+    ⚠️ `output.channels` 缺省就是 `tts`+`bark`（设计稿 §四.2-6b）⇒ **不写 output 也一样
+    双响**，所以缺省通道同样算命中；文案按「显式写了 tts」与「吃缺省」分两种，修法不同。
+    """
+    native = native_speak_steps(steps)
+    if not native:
+        return
+    if "tts" not in output_block(output)["channels"]:
+        return
+    where = "、".join(native)
+    if isinstance(output, Mapping) and "channels" in output:
+        raise TaskOrderError(
+            f"任务单双播报通道：{where} 走「设备原生朗读」（设备自己念），"
+            "而 output.channels 又含 `tts`（DB 合成后从音箱出声）——同一句话会**播两遍**"
+            "（2026-12-11 客厅双响的成因）。请在两者中二选一："
+            "①要设备自己念 ⇒ 把 output.channels 里的 `tts` 去掉（如只留 `mimo` 记档）；"
+            "②要 DB 合成播报 ⇒ 把这一步从 steps 里删掉，只留 output.text。"
+            f"（{ORDER_DOUBLE_SPEAK_CHANNEL}）",
+            ORDER_DOUBLE_SPEAK_CHANNEL, 400,
+        )
+    raise TaskOrderError(
+        f"任务单双播报通道：{where} 走「设备原生朗读」，而 output 没写 channels ⇒ 缺省通道是 "
+        "`tts`+`bark`，等于又加了一条 DB 合成播报——同一句话会**播两遍**。"
+        "请显式声明 output.channels 二选一：要设备自己念 ⇒ 写 [\"mimo\"]（或其它不含 tts 的通道）；"
+        "要 DB 合成播报 ⇒ 把这一步从 steps 里删掉。"
+        f"（{ORDER_DOUBLE_SPEAK_CHANNEL}）",
+        ORDER_DOUBLE_SPEAK_CHANNEL, 400,
+    )
 
 
 def _norm_step(step: Mapping[str, Any], *, index: int) -> dict[str, Any]:
@@ -408,6 +477,8 @@ class TaskOrderStore:
         if due_at <= 0:
             raise TaskOrderError("目标时间不合法（必须 > 0 的 epoch 秒）", ORDER_BAD_DUE, 400)
         block = output_block(output, kind=str((output or {}).get("kind") or "control"))
+        # AF-846：原生朗读步 与 DB 合成 tts 同单并存 ⇒ 同一句话播两遍，入册即拒
+        assert_single_speak_channel(normalized, output)
         data = self._load()
         with _ORDER_LOCK:
             data = self._load()

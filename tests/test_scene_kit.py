@@ -45,7 +45,8 @@ FROZEN = {
     # step_target_entities 新增，白名单/grant targets 吃 entity_id 数组真面）——
     # 场景契约不变量（每步独立过 grant／uses 每 run 一次／档位不落 IR）零改动，
     # 本测试 §契约不变量 各腿照旧全绿，冻结哈希随批更新。
-    "src/autoforge/af_task_order.py": "ad4e53792d91a593231eada9",
+    # AF-846（2026-12-11）：订单双播报通道互斥闸（assert_single_speak_channel＋原生朗读词表 notify.*/tts.*）——场景契约不变量（每步独立过 grant／uses 每 run 一次／档位不落 IR）零改动，冻结哈希随批更新。
+    "src/autoforge/af_task_order.py": "fec37da39ac9905589809386",
 }
 
 

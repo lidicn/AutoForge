@@ -1803,7 +1803,10 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
         "create：steps(list 必填，每步 {adapter,action,params})＋grant_id(必填：每步过执行授权)"
         "＋at(epoch 秒) 或 delay_s(相对延时) 二选一＋output({channels,[tts|bark|mimo],room,text,kind})"
         "＋agent(缺省取当前主体)；list：活动池；cancel：order_id＋reason；receipts：终态留痕（含已销单）。"
-        "查询型任务 output 必须有一条已接线通道（bark 现读未接线）。",
+        "查询型任务 output 必须有一条已接线通道（bark 现读未接线）。"
+        "⛔ 一单只准一条播报通道：steps 里含设备原生朗读（notify.*／tts.*）时，output.channels "
+        "不许再含 tts（DB 合成），否则同一句话会播两遍（拒单码 TASK_ORDER_DOUBLE_SPEAK_CHANNEL，"
+        "修法：二选一——删掉朗读步只留 output.text，或把 channels 里的 tts 去掉）。",
         {
             "type": "object",
             "properties": {

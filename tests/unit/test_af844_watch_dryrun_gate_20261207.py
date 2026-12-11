@@ -121,9 +121,9 @@ SIM_ONLY_CALLS = {
     "src/autoforge/af_vhass/harness.py:165": "pytest HA harness（仿真底座）",
     "src/autoforge/af_cli.py:353": "forge run 的 FakeHA 仿真腿",
     "src/autoforge/af_cli.py:1342": "草稿/预览仿真腿",
-    "src/autoforge/af_service.py:2060": "simulate_track 的 hifi 轨",
-    "src/autoforge/af_service.py:2063": "simulate_track 的 fake 轨",
-    "src/autoforge/af_service.py:2693": "_build_sim_runtime（仿真运行态）",
+    "src/autoforge/af_service.py:2061": "simulate_track 的 hifi 轨",
+    "src/autoforge/af_service.py:2064": "simulate_track 的 fake 轨",
+    "src/autoforge/af_service.py:2694": "_build_sim_runtime（仿真运行态）",
 }
 
 

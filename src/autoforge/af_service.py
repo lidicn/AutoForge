@@ -72,6 +72,7 @@ from .af_task_order import (
     ORDER_FILE_REL,
     TaskOrderError,
     TaskOrderStore,
+    assert_single_speak_channel,
     build_step_ir,
     step_entity,
     step_event,
@@ -4116,6 +4117,12 @@ def order_create(
     if not agent_text:
         raise ServiceError(
             "创建任务单需要 agent（执行主体）：任务到点按该 agent 的执行授权逐动作放行", status=400)
+    # AF-846：双播报通道**先于授权校验**拒——这是形状问题（同一句话播两遍），与 grant 无关；
+    # 让用户先看到"二选一"的修法，⛔ 别先撞一个 403 再回头猜。
+    try:
+        assert_single_speak_channel(steps, output)
+    except TaskOrderError as exc:
+        raise _order_error(exc) from exc
     precheck = _order_precheck_steps(store, grant_id=grant_id, agent=agent_text, steps=steps)
     try:
         record = _order_store(store).create(
