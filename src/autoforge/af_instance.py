@@ -14,7 +14,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from .af_audit import INSTANCE_EXPIRED, AuditEvent, AuditLog
 from .af_ir import Automation, VarDecl
@@ -38,6 +38,13 @@ __all__ = [
     "DEFAULT_TTL_SECONDS",
     "TRIGGER_FLAT_KEYS",
     "make_eval_context",
+    "SET_RUNTIME_FUNCTIONS",
+    "TEMPLATE_NOW_TOKEN",
+    "is_runtime_operand",
+    "check_runtime_operand",
+    "render_runtime_operand",
+    "use_instance_now",
+    "instance_context",
 ]
 
 CREATED = "created"
@@ -276,7 +283,8 @@ class InstanceManager:
         )
         instance = Instance(ctx=ctx, automation=automation, created_monotonic=self.clock.monotonic())
         ctx.state = CREATED
-        ctx.context = make_eval_context(self.clock.now().isoformat(), trigger_event, instance_id)
+        # AF-848：一次取钟 ⇒ trigger_time 与 now() 同源同值
+        ctx.context = instance_context(self.clock, trigger_event, instance_id)
         # 初始化声明过的实例变量
         for name, decl in automation.vars.items():
             ctx.vars[name] = _initial_value(decl)
@@ -577,6 +585,74 @@ def _trigger_flat_keys(event: Any) -> dict[str, str]:
         "trigger_subject": entity_id or str(payload.get("subject") or ""),
         "trigger_kind": str(payload.get("kind") or ""),
     }
+
+
+#: AF-848：`set.value` 里允许的运行期取值 operand 函数（闭集）。
+#: 只有 `now()`——时间戳原语；其余函数（含 `random`/`time_diff`）要的是运算结果而非时刻，
+#: 放进来会让「set 节点」变成一个半吊子表达式面（⛔ 那该走 `if`/adapter）。构建期由
+#: 扫描器 `SET_RUNTIME_VALUE_INVALID` 拦下集外函数，运行期在这里同样 fail-closed。
+SET_RUNTIME_FUNCTIONS: tuple[str, ...] = ("now",)
+
+#: `now()` 落到模板串里的别名（`speak`/`emit` 的 `{{...}}` 插值层缺省表里同名列）。
+TEMPLATE_NOW_TOKEN = "now"
+
+
+def is_runtime_operand(value: Any) -> bool:
+    """`set.value` 是否为运行期取值 operand：**只有 `{"fn": ...}` 形态**（AF-848）。
+
+    ⛔ 不做启发式（"含 var/const 就求值"）：字符串模板 `"{{ context.trigger_time }}"`
+    是用户写的字面量，W45 实证它被原样入账——这里也**原样入账**，不替用户猜意图。
+    """
+    return isinstance(value, Mapping) and "fn" in value
+
+
+def check_runtime_operand(value: Any) -> None:
+    """校验 `set.value` 的 operand（AF-848）：函数必须在闭集、参数个数对、参数无嵌套 operand。"""
+    name = str(value.get("fn", ""))
+    if name not in SET_RUNTIME_FUNCTIONS:
+        allowed = " / ".join(f"{f}()" for f in SET_RUNTIME_FUNCTIONS)
+        raise ValueError(
+            f"set 的 value 只支持运行期取值 {allowed}，收到 fn={name!r}"
+            f"（其它运算请写进 if 条件或由适配器结果提供）"
+        )
+    args = value.get("args", [])
+    if not isinstance(args, (list, tuple)):
+        raise ValueError(f"set 的 value 操作数 {name}() 的 args 必须是数组，收到 {args!r}")
+    if name == "now" and args:
+        raise ValueError(f"now() 不接受参数，收到 {list(args)!r}")
+    for arg in args:
+        if isinstance(arg, Mapping) and ("fn" in arg or "var" in arg or "const" in arg):
+            raise ValueError(f"set 的 value 操作数 {name}() 不接受嵌套 operand：{arg!r}")
+
+
+def render_runtime_operand(value: Mapping[str, Any], now: datetime) -> str:
+    """把校验过的 operand 渲染成值（工作线程可用：不读 ContextVar）。"""
+    check_runtime_operand(value)
+    return now.isoformat()
+
+
+def use_instance_now(clock: TimeSource) -> Iterator[None]:
+    """AF-848：把表达式层 `now()` 的时间源绑到本实例的时钟（`af_ir.expr.use_now_source`）。
+
+    ⛔ 不退回系统墙钟、也⛔ 不退回 `ContextVar` 里上一次注入的源（并发实例会串：
+    实例 A 的 `now()` 念出实例 B 的时刻）。`clock.now()` 抛错原样上抛——执行器把它收口成
+    节点失败（与其它表达式异常同一路径），⛔ 不在这里吞成"近似现在"。
+    """
+    from .af_ir.expr import use_now_source
+
+    return use_now_source(clock.now)
+
+
+def instance_context(
+    clock: TimeSource, event: Any = None, instance_id: str = ""
+) -> dict[str, Any]:
+    """实例出生时的 `context`：**同一份 `clock.now()` 时刻**给了 `trigger_time` 与 `now()`。
+
+    AF-848 起「与 context.trigger_time 同源」是硬约束：`make_eval_context` 吃字符串，
+    这里只调一次 `clock.now()` 再投影，⛔ 别在 spawn 里再补一次 `now()` 时间源注入——
+    两次取值在虚拟时钟/真实时钟上可能差毫秒，判据会变得不可复现。
+    """
+    return make_eval_context(clock.now().isoformat(), event, instance_id)
 
 
 def make_eval_context(

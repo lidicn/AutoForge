@@ -33,6 +33,9 @@ from .af_ir.expr import ExprError, check_expr, collect_var_refs
 from .af_nl import render_automation
 from .af_time import parse_duration
 
+#: AF-848：set 字面量 `value` 里的模板记号（**词表外**的才算错；`{{now}}` 在 set 里是字面量）。
+_UNRESOLVED_SET_TEMPLATE_RE = re.compile(r"\{\{\s*(?!now\s*\}\})[^}]*\}\}")
+
 __all__ = ["Diagnostic", "ScanResult", "StaticScanner", "live_preflight", "CHECKS", "CODE_HINT", "GuardRule", "DeviceGuardRegistry"]
 
 #: AF-801（原 AF137）：设备护栏 `area` 规则**求值不出来**时的唯一留痕口。
@@ -81,6 +84,9 @@ CHECKS: dict[str, str] = {
     "PARAMS_TOO_DEEP": "动作参数容器嵌套超预算或自引用（运行期遍历腿必然失败，编译期先拒）",
     "INBOX_PARAM_TOO_LONG": "契约 §1.3 收件箱载荷超长（text/title/body/content，上限现读库侧常量）：DB 侧对超长 fail-closed 丢弃 ⇒ 这条投递永远到不了音箱",
     "UNDECLARED_VAR": "引用了未声明的实例变量",
+    "SET_RUNTIME_VALUE_INVALID": "set 节点的运行期取值不合法（`{\"fn\": …}` 只收闭集 `now()`、不收参数、不收嵌套 operand）；其余写法一律按字面量原样入账",
+    "SET_VALUE_TEMPLATE_LITERAL": "set 的字面量 value 里有模板记号 `{{…}}`——set 不做插值、会原样入账（W45 实证：存进去的是一串花括号）",
+    "SET_VALUE_SHADOWED_BY_FROM": "set 同时写了 value 与 from：from 胜出，value 永不上账（W45 假绿同族）",
     "NL_COVERAGE": "⑬ NL 覆盖率检查：有节点没出现在自然语言描述里",
     # ── v0.3.0 跨自动化事件·发布侧（IR §4.3）──
     "EMIT_SELF_LOOP": "§4.3 emit 发布成环（含自环）：仅事件、无设备回灌，放行（告警）",
@@ -154,6 +160,9 @@ CODE_HINT: dict[str, str] = {
                             "真源是库侧 `homesdk.presence.INBOX_MAX_TEXT`/`INBOX_MAX_TITLE`/`INBOX_MAX_BODY`（本条诊断报的就是现读值）。"
                             "别指望 DB 收下超长载荷——契约 §1.3 写明它对超长 fail-closed 丢弃并审计，音箱那头不会响。",
     "UNDECLARED_VAR": "在 `vars` 里声明该变量，或改用已有变量名。",
+    "SET_RUNTIME_VALUE_INVALID": "要「运行期现在」写 `\"value\": {\"fn\": \"now\"}`；要字面量就直接写字符串（模板串 `{{...}}` 会被原样入账，⛔ 不插值）。",
+    "SET_VALUE_TEMPLATE_LITERAL": "「取运行期现在」写 `\"value\": {\"fn\": \"now\"}`；要固定文本就删掉花括号直接写字面量。",
+    "SET_VALUE_SHADOWED_BY_FROM": "二选一：引用变量留 `from`、删 `value`；要写定值就删 `from`。",
     "NL_COVERAGE": "该节点未出现在自然语言描述里——补 `name` 字段，让渲染器能叙述到它。",
     "EMIT_SELF_LOOP": "纯事件环、无设备回灌，运行时安全；当前为放行告警（不阻断编译），如需消除可改名或加条件避免自触发。",
     "CROSS_DEP_CYCLE": "环含 emit 事件解耦边（即 case_lamp_sync 的良性双向同步模式），运行时靠状态收敛+熔断避免死循环，已放行（告警）；若确为无 emit 解耦的直接互写实体，应重构为 emit 解耦写法（否则会被 ENTITY_DEP_CYCLE 拦截）。",
@@ -465,6 +474,8 @@ class StaticScanner:
             # default 边＝"条件不成立" → 实例正常 done、动作永不执行。build 零诊断、
             # 仿真 ok=True——三道关全绿但自动化是死的。编译期就拦在这里。
             self._check_expr_namespaces(auto, node, out)
+            # AF-848：set 节点的运行期取值 operand（`{"fn": "now"}`）——闭集、参数、嵌套形态
+            self._check_set_runtime_value(auto, node, out)
             self._check_unresolved(auto, node, out)
             self._check_trigger_depth(auto, node, out)
             # AF-125（假绿三族，v1.14.22）：服务词汇此前零校验
@@ -1033,6 +1044,58 @@ class StaticScanner:
                     ERROR,
                     f"变量 `{{\"var\": \"{ref}\"}}` 的命名空间 {ns!r} 非法"
                     f"（只允许 entity/vars/context）{hint}",
+                    auto.id,
+                    node.id,
+                )
+            )
+
+    # AF-848：`set` 的取值面（运行期 operand `{"fn": "now"}`／字面模板串／value+from 二写）
+    def _check_set_runtime_value(self, auto: Automation, node: Node, out: ScanResult) -> None:
+        """`set` 的取值面构建期校验（AF-848）：两种形态两条腿，外加「模板串静默无效」的牙。
+
+        1. `value = {"fn": …}` ⇒ **运行期取值 operand**：只收闭集 `now()`。为什么只收它：
+           `set` 节点本来是「取值入账」不是表达式面——`random()` 落一个数到 vars 没有消费方
+           （表达层无算术），`time_diff` 是运算结果而非时刻。要运算就写进 `if` 条件或交给
+           适配器结果（`result`）。闭集外 ⇒ ERROR（⛔ 不许 build 绿、运行期把原字典入账成 dict）。
+        2. `value` 是字符串且含词表外 `{{…}}`（`{{ context.trigger_time }}`）⇒ ERROR
+           `SET_VALUE_TEMPLATE_LITERAL`：`set` 的值**原样入账**、不做模板插值，W45 实证这么写
+           只会存进一串花括号、给 numeric 变量就是拒收。运行期 `af_executor` 同样只留痕不替换。
+        3. `from` 是运行期变量引用，**与 2 互斥**；两样都写（本该二选一）⇒ WARNING：
+           `from` 胜出，`value` 永远不上账，删掉它。
+        """
+        from .af_instance import check_runtime_operand, is_runtime_operand
+
+        if node.kind != "set":
+            return
+        if is_runtime_operand(node.value):
+            try:
+                check_runtime_operand(node.value)
+            except ValueError as exc:
+                out.diagnostics.append(
+                    Diagnostic("SET_RUNTIME_VALUE_INVALID", ERROR, str(exc), auto.id, node.id)
+                )
+            return
+        raw = node.value
+        if isinstance(raw, str) and "{{" in raw:
+            # 词表内的 `{{now}}` 在 set 里**是字面量**（只有 `{"fn": "now"}` 是原语）：摘掉再判
+            probe = raw.replace("{{now}}", "")
+            if _UNRESOLVED_SET_TEMPLATE_RE.search(probe):
+                out.diagnostics.append(
+                    Diagnostic(
+                        "SET_VALUE_TEMPLATE_LITERAL",
+                        ERROR,
+                        f"set 的 value 是字面量、不做模板插值：{raw[:80]!r} 会原样入账"
+                        "（运行期时刻请写 {\"fn\": \"now\"}）",
+                        auto.id,
+                        node.id,
+                    )
+                )
+        if node.from_ and isinstance(raw, str) and raw.strip():
+            out.diagnostics.append(
+                Diagnostic(
+                    "SET_VALUE_SHADOWED_BY_FROM",
+                    WARNING,
+                    f"set 同时写了 value 与 from（{node.from_}）：`from` 胜出，value {raw[:40]!r} 永远不上账",
                     auto.id,
                     node.id,
                 )

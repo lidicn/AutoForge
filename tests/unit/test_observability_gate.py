@@ -80,11 +80,16 @@ PINS: dict[str, object] = {
     # `AF_DISPATCH_NOTE_FAILED`（af_executor._note_af_dispatch）、
     # `CHANGE_LEDGER_OBSERVE_FAILED`（af_runtime.publish）三枚新码，均已登记进 §三。
     # 带码 ⇒ 不吃 §四 的无码格子（uncoded 六档一个数字没动）。
-    "sites": 285,
+    # AF-848（2026-12-13）：285/41 → 287/41 站、WARNING 196 → 198、具名码 157/170 → 159/172——
+    # 新码两枚：`SET_VALUE_TEMPLATE_LITERAL`（af_executor._note_unresolved_value_template）＋
+    # `SET_RUNTIME_VALUE_INVALID`（af_executor._execute）。前者＝set 的字面量 value 里有模板串仍被
+    # 原样入账的运行期留痕（W45 实证形状）；后者＝非法 operand 当场 failed 收口的具名拒。
+    # 带码 ⇒ 不吃 §四 的无码格子（uncoded 六档一个数字没动）。
+    "sites": 287,
     "files": 41,
-    "levels": {"debug": 27, "info": 14, "warning": 196, "error": 36, "exception": 12, "critical": 0},
-    "codes": 157,
-    "coded": 170,
+    "levels": {"debug": 27, "info": 14, "warning": 198, "error": 36, "exception": 12, "critical": 0},
+    "codes": 159,
+    "coded": 172,
     "dup": {
         # AF-842（2026-12-06）：同一枚码两个时点——装配期（af_runtime.build_runtime）与
         # 查询期（af_adapters.af._warn_token_once）。两处都要能查，故按重码白名单登记。
@@ -1199,9 +1204,13 @@ def test_f_real_repo_attribution_is_green(real):
     158 → 161（AF-839，2026-12-01）：三条问询前置条件/近窗留痕的新码各一行，依据里点名的
     就是它们现在所在的函数（`ASK_PRECONDITION_SKIPPED`→`_skip_ask_by_precondition`、
     `AF_DISPATCH_NOTE_FAILED`→`_note_af_dispatch`、`CHANGE_LEDGER_OBSERVE_FAILED`→`publish`）。
+    161 → 170（AF-841/842/844/845/846 随批）：各行随批登记，函数归属随锚点现读。
+    170 → 172（AF-848，2026-12-13）：两行——`SET_VALUE_TEMPLATE_LITERAL`
+    （`_note_unresolved_value_template`——set 的字面量 value 里有模板串仍原样入账的运行期留痕）＋
+    `SET_RUNTIME_VALUE_INVALID`（`_execute`——set 的 value operand 形状非法当场 failed 收口）。
     """
     reg, coded = _reg_and_coded(real)
-    assert len(reg) == len(coded) == 170, (len(reg), len(coded))
+    assert len(reg) == len(coded) == 172, (len(reg), len(coded))
     assert gate.fn_attribution_findings(reg, coded) == []
 
 

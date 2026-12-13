@@ -9,6 +9,7 @@ from .expr import (
     Resolver,
     check_expr_depth,
     collect_entity_refs,
+    collect_functions,
     collect_var_refs,
     evaluate,
 )
@@ -83,6 +84,7 @@ __all__ = [
     "evaluate",
     "collect_entity_refs",
     "collect_var_refs",
+    "collect_functions",
     "ExprError",
     "MAX_EXPR_DEPTH",
     "check_expr_depth",

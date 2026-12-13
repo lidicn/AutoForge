@@ -517,6 +517,9 @@ class Node:
     duration: str | None = None
     # set
     var: str | None = None
+    #: AF-848：`value` 可以是**运行期取值 operand**（如 `{"fn": "now"}`），执行器求值后入账。
+    #: 字面量原样返回（⛔ 不启发式"看起来像 operand 就求值"——形态由键名 `fn` 认定，
+    #: 见 `af_instance.is_runtime_operand`）。
     value: Any = None
     from_: str | None = None
     # emit（v0.3.0 跨自动化事件·发布侧）

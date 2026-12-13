@@ -139,7 +139,9 @@
         "duration": { "type": "string" },
 
         "var": { "type": "string" },
-        "value": {},
+        "value": {
+          "description": "AF-848：set 节点的字面量，或运行期取值 operand（如 {\"fn\": \"now\"}＝时间源当前时刻 ISO）。形态由键 `fn` 认定；其余形态（含字符串模板）一律按字面量原样入账。"
+        },
         "from": { "type": "string" },
 
         "emit": {
@@ -187,7 +189,10 @@
         },
         {
           "if": { "properties": { "kind": { "const": "set" } }, "required": ["kind"] },
-          "then": { "required": ["var"] }
+          "then": {
+            "required": ["var"],
+            "description": "AF-848：`value` 可写运行期 operand {\"fn\": \"now\"}（other 函数在构建期被扫描器 EXPR_FN_INVALID 拦下）；`from` 仍是变量引用串。"
+          }
         },
         {
           "if": { "properties": { "kind": { "const": "group" } }, "required": ["kind"] },

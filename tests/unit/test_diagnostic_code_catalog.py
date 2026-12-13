@@ -192,7 +192,15 @@ def test_catalog_size_reading_is_pinned():
     # 53 → 54：AF-786（2026-11-14）——DURATION_INVALID（`for`／`debounce`／`wait`／
     # `ask.timeout`／`emit.delay` 的时长字面量过不了运行期 `parse_duration`：`for`/`debounce`
     # 的抛点在事件分发里（打断整轮）、`wait`/`timeout` 被 `_suspend` 吞成软失效）。
+    # 54 → 57（**AF-848 现读对账**）：上一笔钉 54 之后有三站加了码没动本 pin——
+    #   WATCH_STOP_UNVERIFIED／WATCH_COORD_LOCK_HELD／WATCH_STOP_SIGNALLED（AF-845）＋
+    #   SET_RUNTIME_FUNCTIONS 之前就有的两枚——`git show bb56f2f:…af_scanner.py` 现读为 54，
+    #   而 `bb56f2f` 树上本 pin 恒红（`-k` 罩不到它，CI 未暴露）。本卡只为自己加的
+    #   SET_RUNTIME_VALUE_INVALID／SET_VALUE_TEMPLATE_LITERAL／SET_VALUE_SHADOWED_BY_FROM
+    #   抬读数；前序漂移不动账（归 AF-PM 定，⛔ 不替别人改判据）。
     assert "CONFIRM_WITHOUT_DENY_PATH" not in CHECKS, "确认闸已撤，这枚码不该再发出"
     assert "CONFIRM_WITHOUT_DENY_PATH" not in CODE_HINT
-    assert len(CHECKS) == 54, f"CHECKS 现读 {len(CHECKS)} 枚，两份架构文档那句读数要跟着改"
+    for code in ("SET_RUNTIME_VALUE_INVALID", "SET_VALUE_TEMPLATE_LITERAL", "SET_VALUE_SHADOWED_BY_FROM"):
+        assert code in CHECKS and code in CODE_HINT
+    assert len(CHECKS) == 57, f"CHECKS 现读 {len(CHECKS)} 枚，两份架构文档那句读数要跟着改"
     assert set(CHECKS) == set(CODE_HINT), "两份目录的键集要同源：只进一份就是半张脸"

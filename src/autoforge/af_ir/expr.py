@@ -5,14 +5,19 @@
   数字 `27` 比较，要么静默出错要么全军覆没（AutoFlow v1 血泪 F-R6.5）。
   因此 operand 必须声明 `"type": "numeric"`，否则**报错而不是隐式转换**。
 - 表达式是**纯函数**：无副作用、不读时钟、不调适配器，可在编译期与仿真期重复求值。
-  时间函数（`time_*`）作用于**显式传入的 ISO 时间戳**（如 `vars.last_motion`、快照的
-  `last_changed`），"何时算"由调用方注入，表达式本身不取墙钟——红线不破。
-  （唯一例外：`random()` 读熵，见下一条。）
+  时间函数（`time_*`、`time_diff`）作用于**显式传入的 ISO 时间戳**（如 `vars.last_motion`、
+  快照的 `last_changed`），"何时算"由调用方注入，表达式本身不取墙钟——红线不破。
+  （两处非纯例外，均由调用方注入：`random()` 读熵；`now()` 读**注入的时间源**
+  ——执行器每条指令写 `use_now_source(...)`＝实例时钟，编译期 `check_expr` 无需注入、不读时钟。）
 - **函数白名单**（v1.0.0）：operand 第三形态 `{"fn": "<名>", "args": [...]}`，只能调用
   `FUNCTIONS` 注册表内的纯函数（math / string / time / list 四族），不支持任意代码。
   AF-847 起加 `random()`（0 参，`[0, 1)`）：它是**唯一非纯函数**——不读时钟但读熵。
   确定性风险如实披露：默认真机不可复现；仿真可用 `use_random_seed(seed)` 注入种子源
   换取可复现（判据同理）。
+  AF-848 起加 `now()`（0 参，返回**时间源**当前墙钟的 ISO 串）与 `time_diff(a, b)`（秒差）：
+  `now()` 是运行期时间戳原语（结果可落 `set` 节点 → persist 变量 → 后续实例读回算「离家几天」），
+  `time_diff` 是配套差值运算。`now()` 走注入的时间源 ⇒ 虚拟时钟仿真逐次可复现；
+  ⛔ 未注入时不在求值路径上「悄悄退回墙钟再降级」——直接 `ExprError`（见 `use_now_source`）。
 - **资源上限**（防 DoS）：求值深度 `MAX_EXPR_DEPTH`、单次求值节点数 `MAX_EXPR_NODES`
   双硬顶，超限即 `ExprError`——编译期 `check_expr` 与运行期 `evaluate` 同一套上限。
 - **异常收口（不变量）**：求值层只允许抛 `ExprError` / `UnknownEntity`。executor 的 soft-fail
@@ -45,8 +50,11 @@ __all__ = [
     "check_expr_depth",
     "collect_entity_refs",
     "collect_var_refs",
+    "collect_functions",
     "use_random_seed",
     "set_random_source",
+    "use_now_source",
+    "set_now_source",
 ]
 
 # HA 常见"开/关"字面量（多 domain 归一）
@@ -139,6 +147,26 @@ def _as_iso(value: Any, fn: str) -> datetime:
     except (TypeError, ValueError) as exc:
         raise ExprError(f"{fn}() 无法解析时间戳 {value!r}（需 ISO 8601）") from exc
     return parsed
+
+
+def _resolve_tz_aware(moment: datetime, fn: str) -> datetime:
+    """把时间戳归一到**家庭时区**；naive 一律当家庭墙钟直接补 tzinfo（AF-848）。
+
+    naive 若按 `astimezone()` 处，会走「无 tz 时间戳＝系统 tz」那条老路——容器 `TZ` 空时
+    系统 tz 是 `Etc/UTC`，写 20:00 的时间窗就会整体漂 8 小时（AF-757 同一坑）。
+    """
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=load_tz())
+
+
+def _fn_time_diff(args: list[Any]) -> float:
+    """`time_diff(a, b)`：两个 ISO 时间戳之差 `a - b`（秒，float）；AF-848。
+
+    配套 `now()`：「离家几天」＝ `time_diff(now(), vars.away_since)`。一个 naive 一个带时区
+    也能算（先按家庭墙钟补 tz），否则 Python 抛 `TypeError` 逃逸出求值层（异常收口不变量）。
+    """
+    left = _resolve_tz_aware(_as_iso(args[0], "time_diff"), "time_diff")
+    right = _resolve_tz_aware(_as_iso(args[1], "time_diff"), "time_diff")
+    return (left - right).total_seconds()
 
 
 def _parse_hhmm(text: Any, fn: str) -> int:
@@ -277,6 +305,50 @@ def _fn_random(args: list[Any]) -> float:
     return float(value)
 
 
+#: AF-848：`now()` 的时间源。缺省＝None（**未注入**）。
+#: ⛔ 缺省不许退回墙钟：`evaluate()` 是纯函数且要在编译期/仿真期反复跑，"悄悄读真钟"
+#: 会让仿真不可复现、让判据在半夜偶尔变红——所以未注入时 `now()` 当场 `ExprError`。
+#: 渲染侧（af_instance / af_executor）每条指令写一次 `set_now_source(lambda: clock.now())`
+#: （执行器用 `use_now_source(...)` 在 except 收口块里按实例时钟注入）。
+_now_source: ContextVar[Callable[[], datetime] | None] = ContextVar(
+    "af_expr_now_source", default=None
+)
+
+
+@contextmanager
+def use_now_source(source: Callable[[], datetime] | None) -> Iterator[None]:
+    """在 with 块内把 `now()` 绑到指定时间源（返回 `datetime`）；退出即还原。"""
+    token = _now_source.set(source)
+    try:
+        yield
+    finally:
+        _now_source.reset(token)
+
+
+def set_now_source(source: Callable[[], datetime] | None) -> None:
+    """替换/清空 `now()` 时间源（None＝未注入，`now()` 求值即 `ExprError`）。"""
+    _now_source.set(source)
+
+
+def _fn_now(args: list[Any]) -> str:
+    """`now()`：返回注入时间源当前墙钟的 ISO 串（AF-848 运行期时间戳原语）。
+
+    典型用法：`set` 节点 `"value": {"fn": "now"}` 取「运行期现在」落进 vars（可 persist），
+    后续实例用 `time_diff(now(), vars.away_since)` 算秒差 →「离家几天」。
+    """
+    source = _now_source.get()
+    if source is None:
+        raise ExprError(
+            "now() 需要注入时间源（执行器/仿真渲染面会用实例时钟注入）；"
+            "在纯求值环境（编译期/裸 evaluate）里调用 now() 属错误用法"
+        )
+    value = source()
+    # 时间源返回非 datetime（如 float 时间戳）时⛔ 不猜单位，当场收口。
+    if not isinstance(value, datetime):
+        raise ExprError(f"now() 时间源返回 {type(value).__name__}，必须是 datetime")
+    return value.isoformat()
+
+
 #: name -> (min_args, max_args(None=不限), 实现)
 FUNCTIONS: dict[str, tuple[int, int | None, Callable[[list[Any]], Any]]] = {
     # math
@@ -303,7 +375,10 @@ FUNCTIONS: dict[str, tuple[int, int | None, Callable[[list[Any]], Any]]] = {
     "time_minute": (1, 1, lambda a: _as_iso(a[0], "time_minute").minute),
     "time_weekday": (1, 1, lambda a: _as_iso(a[0], "time_weekday").weekday()),  # 0=周一 … 6=周日
     "time_between": (3, 3, _fn_time_between),
-    # random（AF-847：唯一非纯函数——取样源可注入，见 use_random_seed；分叉写比较链）
+    # AF-848：运行期时间戳原语 + 配套差值（时间源可注入；now() 见 use_now_source）
+    "now": (0, 0, _fn_now),
+    "time_diff": (2, 2, _fn_time_diff),
+    # random（AF-847：取样源可注入，见 use_random_seed；分叉写比较链）
     "random": (0, 0, _fn_random),
     # list
     "first": (1, 1, lambda a: (_as_list(a[0], "first") or _raise("first() 空数组"))[0]),
@@ -358,6 +433,31 @@ def _walk_operand(operand: Any, _depth: int = 0):
     if "fn" in operand:
         for arg in operand.get("args", ()):
             yield from _walk_operand(arg, _depth + 1)
+
+
+def collect_functions(node: Any, _depth: int = 0) -> set[str]:
+    """收集任意形态里出现的 `{"fn": "<名>"}` 用法（IR 文档/扫描器给「可用函数名」提示用）。
+
+    接受「表达式树」、「单 operand」（如 `set.value`）或「列表/原始值」：非 Mapping /
+    非列表一律忽略——它只做**提示**，⛔ 不在这里判非法（非法由 `check_expr` 报）。
+    """
+    out: set[str] = set()
+
+    def walk(value: Any, depth: int) -> None:
+        check_expr_depth(depth, "expr.collect_functions")
+        if isinstance(value, Mapping):
+            fn = value.get("fn")
+            if isinstance(fn, str) and fn:
+                out.add(fn)
+            for key in ("args", "left", "right", "value"):
+                if key in value:
+                    walk(value[key], depth + 1)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                walk(item, depth + 1)
+
+    walk(node, _depth)
+    return out
 
 
 def collect_var_refs(expr: Mapping[str, Any]) -> set[str]:

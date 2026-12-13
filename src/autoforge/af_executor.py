@@ -45,6 +45,11 @@ from .af_instance import (
     SUSPENDED,
     Instance,
     InstanceManager,
+    TEMPLATE_NOW_TOKEN,
+    check_runtime_operand,
+    is_runtime_operand,
+    render_runtime_operand,
+    use_instance_now,
 )
 from .af_ir import Automation, Node, AskSpec, AskAnswer, evaluate
 from .af_ir.expr import ExprError
@@ -67,6 +72,8 @@ __all__ = [
     "EMIT_TIMER_KIND",
     "SPEECH_TEMPLATE_PLACEHOLDERS",
     "render_speech_template",
+    "SET_RUNTIME_VALUE_INVALID",
+    "expand_template_now",
 ]
 
 # ── D11（2026-11-06）：播报文案模板 ─────────────────────────────────────
@@ -78,6 +85,32 @@ SPEECH_TEMPLATE_PLACEHOLDERS = frozenset({"temperature"})
 #: 模板占位符语法：`{name}`，name 为标识符。**只认白名单**——未知占位符一律视为"渲不出来"，
 #: 由调用方回退静态文案（fail-closed：⛔ 不播占位符原文、⛔ 不播 unknown）。
 _SPEECH_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+#: AF-848：`{{now}}` 模板记号（与 `{{vars.…}}` 同一层，⛔ 不是表达式）。播报/插值里写
+#: 「离家 {{now}}」直接念注入时间源的当前时刻；取值口径与 `now()` 完全相同（实例时钟）。
+_TEMPLATE_NOW_RE = re.compile(r"\{\{\s*" + re.escape(TEMPLATE_NOW_TOKEN) + r"\s*\}\}")
+
+#: set 字面量里**词表外**的 `{{…}}` 模板记号（IR 只认 `{{now}}`；`{{ context.trigger_time }}`
+#: 是 W45 那个被原样入账的写法）。
+_UNRESOLVED_VALUE_TEMPLATE_RE = re.compile(r"\{\{\s*(?!now\s*\}\})[^}]*\}\}")
+
+#: set 字面量里**词表内**的模板记号，**故意不替换**——`set` 的值原样入账，只有 `now()` 是原语。
+#: 这一条把「代码上故意不动」写死在判据可读的位置（与 `_UNRESOLVED_VALUE_TEMPLATE_RE` 互斥）。
+_SET_VALUE_KEPT_LITERAL = ("{{now}}",)
+
+#: set 节点运行期取值 operand 不合法的具名诊断码（构建期；运行期同一码进日志）。
+SET_RUNTIME_VALUE_INVALID = "SET_RUNTIME_VALUE_INVALID"
+
+
+def expand_template_now(text: Any, now_iso: str) -> Any:
+    """把 `{{now}}` 换成注入时间源的当前 ISO 串（AF-848）；非字符串原样返回。
+
+    `now_iso` 由调用方用**同一次**取钟算好（执行器＝本实例时钟）。⛔ 不在这里再读一次钟：
+    同一段播报里的多个 `{{now}}` 必须逐字相同，否则读日志会以为发生了两次。
+    """
+    if not isinstance(text, str) or not text or "{{" not in text:
+        return text
+    return _TEMPLATE_NOW_RE.sub(lambda _m: str(now_iso), text)
 
 
 def render_speech_template(template: str, values: Mapping[str, str]) -> str | None:
@@ -339,89 +372,94 @@ class NodeExecutor:
 
     def run(self, instance: Instance) -> Instance:
         """执行一个求值段：从 `current_node` 走到挂起或终态。"""
+        # AF-848：表达式 `now()` 取**本实例时钟**（与 context.trigger_time 同源）。
+        # 绑定在整个求值段上、走 ContextVar：多实例并发（线程池/执行引擎）各看各的钟，
+        # ⛔ 不串。段结束（含异常）即退出绑定 ⇒ 裸 evaluate 不会读到别人实例的时间。
         auto = instance.automation
-        instance.ctx.segments += 1
-        # AF-739：第一段＝spawn 后的真执行起点（调度器 `_try_fire` spawn 完就调本方法）；
-        # 之后每段记 segment。这条是"实例到底跑没跑"的第一手读数。
-        self._lifecycle(instance, "spawn" if instance.ctx.segments == 1 else "segment",
-                        instance.ctx.current_node)
-        # AF-746b（v1.28.6）：到点的写后回读先结账，再继续本段——挂起等 3s 的那条腿就是在
-        # 「resume 后的第一段」到点的（`due_at` 用时钟比，⛔ 不靠墙钟猜）。
-        self._maybe_check_readback(instance)
-        if self._over_cap(instance):
-            return instance
-        steps = 0
-        while True:
-            steps += 1
-            instance.ctx.steps += 1
-            if steps > MAX_STEPS_PER_SEGMENT:
-                self._fail(instance, "求值段超过最大步数，疑似静态图死循环")
-                return instance
+        with use_instance_now(self.clock):
+            instance.ctx.segments += 1
+            # AF-739：第一段＝spawn 后的真执行起点（调度器 `_try_fire` spawn 完就调本方法）；
+            # 之后每段记 segment。这条是"实例到底跑没跑"的第一手读数。
+            self._lifecycle(instance, "spawn" if instance.ctx.segments == 1 else "segment",
+                            instance.ctx.current_node)
+            # AF-746b（v1.28.6）：到点的写后回读先结账，再继续本段——挂起等 3s 的那条腿就是在
+            # 「resume 后的第一段」到点的（`due_at` 用时钟比，⛔ 不靠墙钟猜）。
+            self._maybe_check_readback(instance)
             if self._over_cap(instance):
                 return instance
+            steps = 0
+            while True:
+                steps += 1
+                instance.ctx.steps += 1
+                if steps > MAX_STEPS_PER_SEGMENT:
+                    self._fail(instance, "求值段超过最大步数，疑似静态图死循环")
+                    return instance
+                if self._over_cap(instance):
+                    return instance
 
-            node_id = instance.ctx.current_node
-            if not node_id:
-                self._terminate(instance)
-                return instance
+                node_id = instance.ctx.current_node
+                if not node_id:
+                    self._terminate(instance)
+                    return instance
 
-            node = auto.node(node_id)
-            instance.trace(node_id, note="enter")
+                node = auto.node(node_id)
+                instance.trace(node_id, note="enter")
 
-            # v0.3.0 发布侧：`emit` 是节点字段，进入节点时先广播（"发出事件后继续"）
-            if node.emit is not None and not self._emit(instance, node):
-                return instance  # 已转入延迟发布（挂起）
+                # v0.3.0 发布侧：`emit` 是节点字段，进入节点时先广播（"发出事件后继续"）
+                if node.emit is not None and not self._emit(instance, node):
+                    return instance  # 已转入延迟发布（挂起）
 
-            if node.kind == "pass":
-                self._terminate(instance)
-                return instance
+                if node.kind == "pass":
+                    self._terminate(instance)
+                    return instance
 
-            if node.kind in ("ask", "wait"):
-                # AF-839（2026-12-01）：问之前先判「该不该问」——前置条件不满足就**不问**，
-                # 静默收尾（⛔ 不出声、⛔ 不走 no/default 边：那两条会播「好的，不打开」，
-                # 主人根本没回答过，等于替他答了）。留痕：trace ＋ INSTANCE_NO_ACTION。
-                if node.kind == "ask" and node.preconditions:
-                    why = self._ask_preconditions(instance, node)
-                    if why:
-                        self._skip_ask_by_precondition(instance, node, why)
-                        return instance
-                self._suspend(instance, node)
-                return instance
+                if node.kind in ("ask", "wait"):
+                    # AF-839（2026-12-01）：问之前先判「该不该问」——前置条件不满足就**不问**，
+                    # 静默收尾（⛔ 不出声、⛔ 不走 no/default 边：那两条会播「好的，不打开」，
+                    # 主人根本没回答过，等于替他答了）。留痕：trace ＋ INSTANCE_NO_ACTION。
+                    if node.kind == "ask" and node.preconditions:
+                        why = self._ask_preconditions(instance, node)
+                        if why:
+                            self._skip_ask_by_precondition(instance, node, why)
+                            return instance
+                    self._suspend(instance, node)
+                    return instance
 
-            kinds = self._execute(instance, node)
-            if kinds is None:  # 已终止（失败且无兜底边）
-                return instance
+                kinds = self._execute(instance, node)
+                if kinds is None:  # 已终止（失败且无兜底边）
+                    return instance
 
-            edge = auto.pick_edge(node.id, kinds)
-            if edge is None:
-                # AF-739：这条路径此前**静默终止**（`_terminate` 不落审计）⇒ 图里缺兜底边时
-                # 实例"消失"而无痕迹。现在显式留痕：节点、可用的边类型、该节点实际有哪些出边。
-                available = sorted({str(e.kind) for e in auto.outgoing(node.id)})
-                self.audit.add(
-                    AuditEvent(
-                        type=INSTANCE_NO_EDGE,
-                        at=self.clock.now(),
-                        message=(
-                            f"节点 {node.id} 选不出一条可用边 ⇒ 实例终止（可用 kinds={sorted(kinds)}"
-                            f"，该节点现有出边={available}）"
-                        ),
-                        automation_id=instance.automation.id,
-                        instance_id=instance.instance_id,
-                        node_id=node.id,
-                        data={"kinds": sorted(kinds), "available": available,
-                              "actions": int(instance.ctx.actions)},
+                edge = auto.pick_edge(node.id, kinds)
+                if edge is None:
+                    # AF-739：这条路径此前**静默终止**（`_terminate` 不落审计）⇒ 图里缺兜底边时
+                    # 实例"消失"而无痕迹。现在显式留痕：节点、可用的边类型、该节点实际有哪些出边。
+                    available = sorted({str(e.kind) for e in auto.outgoing(node.id)})
+                    self.audit.add(
+                        AuditEvent(
+                            type=INSTANCE_NO_EDGE,
+                            at=self.clock.now(),
+                            message=(
+                                f"节点 {node.id} 选不出一条可用边 ⇒ 实例终止（可用 kinds={sorted(kinds)}"
+                                f"，该节点现有出边={available}）"
+                            ),
+                            automation_id=instance.automation.id,
+                            instance_id=instance.instance_id,
+                            node_id=node.id,
+                            data={"kinds": sorted(kinds), "available": available,
+                                  "actions": int(instance.ctx.actions)},
+                        )
                     )
-                )
-                self._lifecycle(instance, "no_edge", node.id, kinds=",".join(sorted(kinds)))
-                self._terminate(instance)
-                return instance
+                    self._lifecycle(instance, "no_edge", node.id, kinds=",".join(sorted(kinds)))
+                    self._terminate(instance)
+                    return instance
 
-            instance.ctx.current_node = edge.to
+                instance.ctx.current_node = edge.to
 
-            # atomic do 执行完后才响应中断
-            if instance.ctx.context.pop("cancel_pending", None) is not None:
-                self.cancel(instance, reason=instance.ctx.context.get("cancel_reason", "atomic 结束后取消"))
-                return instance
+                # atomic do 执行完后才响应中断
+                if instance.ctx.context.pop("cancel_pending", None) is not None:
+                    self.cancel(instance, reason=instance.ctx.context.get("cancel_reason", "atomic 结束后取消"))
+                    return instance
+
 
     # ─────────────────────────────────────────────────────────────────
     # 唤醒：应答 / 超时 / 取消 都走这里，统一按边优先级选边
@@ -1068,7 +1106,14 @@ class NodeExecutor:
             return {"then"} if value else {"no", "default"}
 
         if node.kind == "set":
-            value = self._value_of(instance, node)
+            try:
+                value = self._value_of(instance, node)
+            except ValueError as exc:
+                # AF-848：`value` 写了构建期没拦住的非法运行期 operand（旧版库里的图）——
+                # ⛔ 不许把原字典入账（那会让 `vars.x` 变成 dict，后面比较全崩），当场收口。
+                logger.warning("SET_RUNTIME_VALUE_INVALID [SET] %s %s", node.id, exc)
+                self._fail(instance, f"{SET_RUNTIME_VALUE_INVALID}: {exc}")
+                return None
             self.instances.set_var(instance, node.var, value)  # type: ignore[arg-type]
             return {"then"}
 
@@ -1568,6 +1613,9 @@ class NodeExecutor:
         from . import af_interp
 
         text = str(raw or "")
+        # AF-848：先换 `{{now}}`（实例时钟），再走 `{{vars.…}}` 插值层——
+        # ⛔ 不把 `{{now}}` 塞进 vars：那会让它和"用户声明的变量"抢名字、也过不了前序声明闸。
+        text = str(expand_template_now(text, self.clock.now().isoformat()) or "")
         if not af_interp.has_template(text):
             return text
 
@@ -1904,10 +1952,46 @@ class NodeExecutor:
         return make_resolver(snapshot, instance.ctx.vars, instance.ctx.context)
 
     def _value_of(self, instance: Instance, node: Node) -> Any:
-        """`set` 节点的取值：优先 `from`（变量引用），否则 `value` 字面量。"""
+        """`set` 节点的取值：优先 `from`（变量引用），否则 `value`。
+
+        AF-848：`value` 为 `{"fn": ...}` 形态时按**运行期取值 operand**求值（现只收 `now()`，
+        用本实例时钟，见 `use_instance_now`）；其余（字符串/数字/数组/对象字面量）原样入账。
+        `now()` 只读时钟、不碰 ContextVar，可在工作线程里渲染。
+        """
         if node.from_:
             return self._resolver(instance)(node.from_, None)
+        if is_runtime_operand(node.value):
+            check_runtime_operand(node.value)
+            return render_runtime_operand(node.value, self.clock.now())
+        # AF-848：值里带 `{{…}}` 却不在 IR 词表内（`now`/`context.trigger_time`）的，⛔ 不静默：
+        # build 期 `_check_set_runtime_value` 已拦 ERROR，这里兜住手工改库/旧图——入账前留痕。
+        self._note_unresolved_value_template(instance, node)
         return node.value
+
+    def _note_unresolved_value_template(self, instance: Instance, node: Node) -> None:
+        """set 的字面量 `value` 里出现未解析模板 ⇒ 实例 trace 留痕（AF-848）。
+
+        W45 实证：`"value": "{{ context.trigger_time }}"` 原样入账、后面 numeric 变量拒收——
+        用户以为写了「取现在」，实际存的是一串花括号。⛔ 不改入账值（那是用户的字面量），
+        只让"这串没被解析"在 trace/日志里看得见。
+        """
+        raw = node.value
+        if not isinstance(raw, str) or "{{" not in raw:
+            return
+        # 词表内的 `{{now}}` 从字面里摘掉再判（`set` 的值整串原样入账，见 `_SET_VALUE_KEPT_LITERAL`）
+        probe = raw
+        for token in _SET_VALUE_KEPT_LITERAL:
+            probe = probe.replace(token, "")
+        if not _UNRESOLVED_VALUE_TEMPLATE_RE.search(probe):
+            return
+        instance.trace(
+            node.id, note=f"SET_VALUE_TEMPLATE_LITERAL var={node.var} value={raw[:80]!r}"
+        )
+        logger.warning(
+            "SET_VALUE_TEMPLATE_LITERAL auto=%s inst=%s node=%s var=%s value=%r —— "
+            "set 的 value 是字面量，运行期时刻请写 {\"fn\": \"now\"}",
+            instance.automation.id, instance.instance_id, node.id, node.var, raw[:80],
+        )
 
     @staticmethod
     def _reject_reserved(node: Node) -> None:
