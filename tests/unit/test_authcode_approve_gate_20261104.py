@@ -32,6 +32,17 @@ from autoforge.af_ir import load_graph
 from autoforge.af_pending import PendingStore
 from autoforge.af_store import GraphStore
 
+
+@pytest.fixture(autouse=True)
+def _watch_load_ok(monkeypatch):
+    """AF-851（2026-12-14）：approve 装载失败现在会**连 store 一起回滚**；本文件测的是
+    授权码通道本身（200/403 与 consume 语义），前提是"装载成功"。测试环境没有真 watcher，
+    桩成成功——watch 腿的判据在 AF-845 / AF-851 各自文件里。"""
+    import autoforge.af_service as _svc
+
+    monkeypatch.setattr(_svc, "_start_watch_impl", lambda **kw: {"ok": True, "pid": 4242})
+
+
 NON_OWNER = "dsh-pm"
 OWNER_SUBJECT = "owner"
 OWNER_OF_ALL = "dsh"

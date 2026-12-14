@@ -13,6 +13,15 @@ from autoforge.af_ir import load_graph
 from autoforge.af_mcp import TOOLS, dispatch
 from autoforge.af_store import GraphStore
 
+
+@pytest.fixture(autouse=True)
+def _watch_load_ok(monkeypatch):
+    """AF-851（2026-12-14）：approve 装载失败现在会**连 store 一起回滚**；本文件测的是
+    待批队列语义，前提是"装载成功"。测试环境没有真 watcher（真起会 child_exited），
+    这里把装载腿桩成成功——watch 腿自己的判据在 AF-845 / AF-851 各自文件里，⛔ 不在这里重复。"""
+    monkeypatch.setattr(svc, "_start_watch_impl", lambda **kw: {"ok": True, "pid": 4242})
+
+
 #: 最小合法 IR（结构取自 tests/unit/test_af_conf.py 的 load_graph 用例）。
 #: 边 kind 必填，取值见 ir.schema.json：then/yes/no/default/on_timeout/on_cancel/on_error。
 RAW_IR = {

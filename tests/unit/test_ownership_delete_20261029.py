@@ -9,12 +9,25 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from autoforge.af_mcp import dispatch
 from autoforge.af_service import approve_pending, submit_pending
 from autoforge.af_draft import draft_intent, get_staged
 from autoforge.af_spec import graph_to_raw
 from autoforge.af_store import GraphStore
 from homesdk.adm.errors import ADM_ERR_AUTH_REQUIRED, ADM_ERR_PAYLOAD_INVALID
+
+
+@pytest.fixture(autouse=True)
+def _watch_load_ok(monkeypatch):
+    """AF-851（2026-12-14）：approve 装载失败现在会**连 store 一起回滚**；本文件的前提是
+    "装载成功"（测归属/删除面），测试环境没有真 watcher ⇒ 把装载腿桩成成功。
+    watch 腿自己的判据在 AF-845 / AF-851 各自文件里，⛔ 不在这里重复。"""
+    import autoforge.af_service as _svc
+
+    monkeypatch.setattr(_svc, "_start_watch_impl", lambda **kw: {"ok": True, "pid": 4242})
+
 
 A = {"subject": "agent-a", "scopes": ["read", "write", "live"]}
 B = {"subject": "agent-b", "scopes": ["read", "write", "live"]}

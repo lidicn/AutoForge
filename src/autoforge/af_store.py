@@ -281,6 +281,92 @@ class GraphStore:
     #: 也避开本文件 rollback 那族老问题（rmtree 失败被抹平后，正式目录撞进半死的备份目录）。
     TRASH_DIR = ".deleted"
 
+    def capture_write_state(self, name: str) -> dict[str, Any]:
+        """AF-851：落盘**前**抓「这个名字在 store 里的字节状态」，供失败回滚用。
+
+        为什么要它：`approve_pending` 的「写盘＋装载」是一个事务——装载失败（协调锁抢不到、
+        停旧核验不过、子进程立刻退出）时只回滚运行面**不叫回滚**：盘上多出来的版本会留在
+        那里，API 重启后 watch 会把新旧两份一起装进运行池（2026-12-14 真机误播的现场形状）。
+        修法不是另造备份系统，而是把 save 会碰的那几件记下来，失败时原样退回去：
+        `{name}/v*.json` 的版本集合、`{name}.conf.json` 的字节、`tags.json` 里这一格。
+
+        ⛔ 不做深拷贝式"整 tree 快照"：那些文件是同一份数据的两处投影，抓三样就够覆盖
+        `save()` 的全部写面（版本文件 / 置信度种子 / 标签）。
+        """
+        safe = self._dir(name)
+        conf = self.root / f"{safe.name}.conf.json"
+        return {
+            "name": name,
+            "dir_name": safe.name,
+            "dir_existed": safe.is_dir(),
+            "versions": self.versions(name),
+            "conf_bytes": conf.read_bytes() if conf.is_file() else None,
+            "tags": self.get_tags(name),
+        }
+
+    def restore_write_state(self, name: str, state: Mapping[str, Any]) -> dict[str, Any]:
+        """把 `save()` 造成的写入退回到 `capture_write_state` 那一刻（AF-851 回滚腿）。
+
+        两种形状分开处理，⛔ 不一把 rmtree 了事：
+        - **目录此前不存在**（新归档）：整目录移进隔离区（复用 `quarantine`，人工可捞回），
+          `.conf.json` 若先前没有就一并挪进那个隔离目录；返回 `quarantined_as`。
+        - **目录此前已存在**（同归档新版本）：只删多出来的那几份版本文件，`.conf.json` 还原
+          成当时的字节。
+        两种都还原 `tags.json` 里这一格（`set_tags` 空列表＝删除该格）。
+
+        ⛔ 不删 `.lock`／不重建目录结构；失败原样抛给调用方（调用方必须如实报「未回滚」，
+        而不是把"回滚失败"写成"已回滚"）。
+        """
+        safe = self._dir(name)
+        removed: list[int] = []
+        quarantined_as: str | None = None
+        if not state.get("dir_existed"):
+            if safe.is_dir():
+                _src, quarantined_as = self.quarantine(name)
+        else:
+            keep = set(state.get("versions") or [])
+            for path in sorted(safe.glob("v*.json")) if safe.is_dir() else []:
+                try:
+                    ver = int(path.stem[1:])
+                except ValueError:
+                    continue
+                if ver not in keep:
+                    path.unlink()
+                    removed.append(ver)
+        conf = self.root / f"{safe.name}.conf.json"
+        conf_bytes = state.get("conf_bytes")
+        if conf_bytes is None:
+            if conf.is_file():
+                if quarantined_as is not None:
+                    # 与刚隔离的目录放一起，别在 store 根留半个新归档的残件
+                    conf.rename(self.root / GraphStore.TRASH_DIR / quarantined_as / "conf.json")
+                else:
+                    conf.unlink()
+        else:
+            # AF-851：**按字节**写回（⛔ 不走 `atomic_write_text`：文本解码会把 CRLF 折成 LF，
+            # 现场 dev 树 conf 就是 CRLF，退回来一折行就成了"看起来回滚了、字节却变了"）。
+            # 仍走 atomic 的写法（随机 tmp + os.replace），只是不过文本层。
+            import tempfile
+
+            fd, tmp_path = tempfile.mkstemp(dir=str(conf.parent), suffix=".tmp")
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(conf_bytes)
+                    fh.flush()
+                    try:
+                        os.fsync(fh.fileno())
+                    except OSError:
+                        pass
+                os.replace(tmp_path, conf)
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+        self.set_tags(name, list(state.get("tags") or []))
+        return {"removed_versions": removed, "quarantined_as": quarantined_as}
+
     def quarantine(self, name: str) -> tuple[str, str]:
         """把某归档整体移入隔离区，返回 (原目录名, 隔离后目录名)。不存在抛 FileNotFoundError。"""
         src = self._dir(name)

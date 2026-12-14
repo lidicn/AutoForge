@@ -24,6 +24,14 @@ from autoforge.af_ir import load_graph
 from autoforge.af_store import GraphStore
 
 
+@pytest.fixture(autouse=True)
+def _watch_load_ok(monkeypatch):
+    """AF-851（2026-12-14）：approve 装载失败现在会**连 store 一起回滚**；本文件第 4 腿的前提是
+    "真审批回放落盘成功"，测试环境没有真 watcher（真起会 child_exited）⇒ 装载腿桩成成功。
+    watch 腿自己的判据在 AF-845 / AF-851 各自文件里，⛔ 不在这里重复。"""
+    monkeypatch.setattr(af_service, "_start_watch_impl", lambda **kw: {"ok": True, "pid": 4242})
+
+
 def _minimal_ir(name: str = "alice_arch") -> dict:
     return {
         "ir_version": "0.2.1",
