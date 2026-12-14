@@ -27,6 +27,14 @@ from autoforge.af_ir import load_graph
 from autoforge.af_store import GraphStore
 
 
+@pytest.fixture(autouse=True)
+def _watch_load_ok(monkeypatch):
+    """AF-851（2026-12-14）：approve 装载失败现在会**连 store 一起回滚**；本文件测的是
+    「先删后落盘」的次序，前提是落盘与装载都成功。测试环境没有真 watcher（真起会
+    child_exited），桩成成功——watch 腿的判据在 AF-845 / AF-851 各自文件里，⛔ 不重复。"""
+    monkeypatch.setattr(svc, "_start_watch_impl", lambda **kw: {"ok": True, "pid": 4242})
+
+
 #: 最小合法 IR（入口 + pass；进 save_graph 静态扫描要过）。
 RAW_IR = {
     "ir_version": "0.2.1",

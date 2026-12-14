@@ -181,7 +181,10 @@ def test_j4_approve_exposes_load_failure_as_hard_gate(tmp_path, monkeypatch):
                                       "error": "协调锁被持有"})
     out = svc.approve_pending(store, op_id, reviewer="human-b")
     assert out["watch_ok"] is False
-    assert out["deploy_state"] == "stored_not_loaded", "落库成功但装载失败必须显式标出来"
+    # AF-851（2026-12-14）改了口径：装载失败现在**连 store 一起回滚**，所以不再是
+    # "stored_not_loaded"（盘上已退回 approve 前），两格都必须如实：
+    assert out["deploy_state"] == "rolled_back", "装载失败必须连 store 一起回滚"
+    assert out["store_rollback"] == "rolled_back"
     assert out["watch_code"] == "WATCH_COORD_LOCK_HELD"
     assert out["watch_error"] == "协调锁被持有"
     # 既有键形状⛔ 不许被本卡破：待批/审批人/摘要照样在
@@ -206,7 +209,9 @@ def test_j4c_approve_exception_is_also_stored_not_loaded(tmp_path, monkeypatch):
     monkeypatch.setattr(svc, "_start_watch_impl", boom)
     out = svc.approve_pending(store, op_id, reviewer="human-b")
     assert out["watch_ok"] is False
-    assert out["deploy_state"] == "stored_not_loaded"
+    # AF-851：异常档同样回滚 store（⛔ 不回滚＝假回滚）
+    assert out["deploy_state"] == "rolled_back"
+    assert out["store_rollback"] == "rolled_back"
     assert out["watch_code"] == "WATCH_START_EXCEPTION"
 
 

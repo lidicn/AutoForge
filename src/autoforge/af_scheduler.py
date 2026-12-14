@@ -547,18 +547,23 @@ class Scheduler:
 
     def _update_pending(self, auto: Automation, node: Node, event: BusEvent, satisfied: bool) -> None:
         trig = _normalize(node.trigger) if node.trigger else None
-        # AF-849：数值阈值的 `for` 按**在位**维持计时，而不是按「本次事件是否跨过」。
-        # 为什么必须分开：跨过只发生在那一次跃变上，之后同实体再上报（值仍在上方）
-        # `_satisfied` 是 False（没有跨过）⇒ 走下面的单条分支会把计时撤掉 ⇒ `for` 永不生效。
-        # 语义（AF-PM 卡面）：状态必须**一直在阈值那一侧**够时长；任一时刻翻回 ⇒ 撤。
-        # 键与单条状态同构（按实体）；`satisfied` 在此分支**故意不读**（跨过≠在位）。
+        # AF-849/AF-852：阈值 `for` 的两半必须分开读，⛔ 别混成一个布尔：
+        #   · **建 pending 只认跨过**（AF-852 修正：AF-849 第一版按「在位」建 pending ⇒
+        #     只要状态在阈值一侧待够时长就触发，**完全不要求跨越**——「低功率持续 N 分钟」
+        #     会在待机 1W/2W 抖动里反复误触，与 2026-12-14 误播同一失效方向）；
+        #   · **维持/取消认在位**（AF-849 的正确半边：跨过只发生在那一次跃变上，之后同实体
+        #     再上报时 `_satisfied` 是 False（没跨过），若拿它撤 pending ⇒ `for` 永不生效；
+        #     任一时刻翻回阈值另一侧（或掉线/非数值）⇒ 撤）。
+        # 前值缺失时 `_satisfied` 已经 fail-closed 返 False ⇒ 这里不会建 pending（卡面第 3 条）。
         if trig is not None and trig.type == "state" and has_threshold(trig):
             key = (auto.id, node.id, event.entity_id)
             if not level_holds(event.state, above=trig.above, below=trig.below):
                 self._pending.pop(key, None)  # 翻回阈值另一侧（或掉线/非数值）→ 取消
                 return
             if key in self._pending:
-                return
+                return  # 已在计时：仍在这一侧就继续等，⛔ 不因「本次没跨过」重置或撤销
+            if not satisfied:
+                return  # 没跨过 ⇒ **不建 pending**（本卡靶心）
             self._pending[key] = _PendingFor(
                 automation_id=auto.id,
                 node_id=node.id,

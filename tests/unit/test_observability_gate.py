@@ -80,16 +80,16 @@ PINS: dict[str, object] = {
     # `AF_DISPATCH_NOTE_FAILED`（af_executor._note_af_dispatch）、
     # `CHANGE_LEDGER_OBSERVE_FAILED`（af_runtime.publish）三枚新码，均已登记进 §三。
     # 带码 ⇒ 不吃 §四 的无码格子（uncoded 六档一个数字没动）。
-    # AF-848（2026-12-13）：285/41 → 287/41 站、WARNING 196 → 198、具名码 157/170 → 159/172——
-    # 新码两枚：`SET_VALUE_TEMPLATE_LITERAL`（af_executor._note_unresolved_value_template）＋
-    # `SET_RUNTIME_VALUE_INVALID`（af_executor._execute）。前者＝set 的字面量 value 里有模板串仍被
-    # 原样入账的运行期留痕（W45 实证形状）；后者＝非法 operand 当场 failed 收口的具名拒。
+    # AF-851（2026-12-14）：287/41 → 291/41 站、ERROR 36 → 40、具名码 159/172 → 162/176——
+    # 三枚新码四站：`MERGED_IR_DUPLICATE_ID`（af_service._build_merged_ir 两站）＋
+    # `WATCH_IR_DUPLICATE_ID`（af_live._loop）＋`APPROVE_STORE_ROLLBACK_FAILED`
+    # （af_service._rollback_approve_write）。同 id 双图三重收口的留痕（误播现场）。
     # 带码 ⇒ 不吃 §四 的无码格子（uncoded 六档一个数字没动）。
-    "sites": 287,
+    "sites": 291,
     "files": 41,
-    "levels": {"debug": 27, "info": 14, "warning": 198, "error": 36, "exception": 12, "critical": 0},
-    "codes": 159,
-    "coded": 172,
+    "levels": {"debug": 27, "info": 14, "warning": 198, "error": 40, "exception": 12, "critical": 0},
+    "codes": 162,
+    "coded": 176,
     "dup": {
         # AF-842（2026-12-06）：同一枚码两个时点——装配期（af_runtime.build_runtime）与
         # 查询期（af_adapters.af._warn_token_once）。两处都要能查，故按重码白名单登记。
@@ -103,6 +103,7 @@ PINS: dict[str, object] = {
         "WATCH_ENABLED_OVERRIDE_WRITE_FAILED",
         "SCHED_PREMISE_EVAL_FAILED",
         "DEVICE_GUARD_AREA_UNRESOLVED",
+        "MERGED_IR_DUPLICATE_ID",
     },
     "uncoded": {"debug": 14, "info": 7, "warning": 73, "error": 10, "exception": 11, "critical": 0},
 }
@@ -1208,9 +1209,12 @@ def test_f_real_repo_attribution_is_green(real):
     170 → 172（AF-848，2026-12-13）：两行——`SET_VALUE_TEMPLATE_LITERAL`
     （`_note_unresolved_value_template`——set 的字面量 value 里有模板串仍原样入账的运行期留痕）＋
     `SET_RUNTIME_VALUE_INVALID`（`_execute`——set 的 value operand 形状非法当场 failed 收口）。
+    172 → 176（AF-851，2026-12-14）：四行——`MERGED_IR_DUPLICATE_ID` 两站（`_build_merged_ir`
+    保新/保旧两支）＋`WATCH_IR_DUPLICATE_ID`（af_live `_loop`）＋`APPROVE_STORE_ROLLBACK_FAILED`
+    （`_rollback_approve_write`）——同 id 双图三重收口的留痕。
     """
     reg, coded = _reg_and_coded(real)
-    assert len(reg) == len(coded) == 172, (len(reg), len(coded))
+    assert len(reg) == len(coded) == 176, (len(reg), len(coded))
     assert gate.fn_attribution_findings(reg, coded) == []
 
 

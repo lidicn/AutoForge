@@ -194,6 +194,13 @@ def ir_reconcile_once(store_root: str, watch_ir_sha: str,
     store = GraphStore(store_root)
     merged = _svc._build_merged_ir(store)
     store_sha = _svc.ir_deployment_sha(merged)
+    # AF-851（C③）：对账必须能发现「同 id 双图」——旧读数只比 sha，双图并存时
+    # `matches_store=true` 照样成立（两份都在 store 现状里），盲点就在这。
+    # 这里独立算一遍（⛔ 不复用 merged 的去重结果：去重后看不出有几份）。
+    try:
+        dup_ids = _svc.duplicate_automation_ids(store)
+    except Exception:  # noqa: BLE001 —— 对账自身的附加读数不许弄死线程
+        dup_ids = {}
     baseline = str((prev or {}).get("startup_store_sha") or "")
     drifted = bool(store_sha) and store_sha != baseline
     was = bool((prev or {}).get("drifted"))
@@ -209,6 +216,10 @@ def ir_reconcile_once(store_root: str, watch_ir_sha: str,
         "drift_since": (prev or {}).get("drift_since") if drifted else None,
         "checked_at": now_iso,
         "interval_s": _svc.WATCH_RECONCILE_INTERVAL_S,
+        # AF-851：{automation_id: [归档名…]}；非空 ⇒ 盘上有同 id 双图（运行池只装一份，
+        # 但这份不一致必须被人看见，处置走台账 AF-851 的修法）。
+        "duplicate_automation_ids": dup_ids,
+        "store_consistent": not dup_ids,
     }
     if entered:
         rec["drift_since"] = now_iso
@@ -246,6 +257,15 @@ def start_ir_reconcile(store_root: str, watch_ir_sha: str,
                         "（startup 基线 %s… ≠ 现状 %s…）：watch 仍跑旧 IR；不自动重启"
                         "（新 IR 须走审批/部署路径），请 stop_watch 后按新部署重启监听",
                         str(rec["startup_store_sha"])[:12], str(rec["store_sha"])[:12])
+                if rec.get("duplicate_automation_ids"):
+                    # AF-851：同 id 双图只在**跳变**时喊一声（首轮或集合变化），⛔ 不每轮刷屏。
+                    if not (prev or {}).get("duplicate_automation_ids"):
+                        logging.getLogger("autoforge.live").error(
+                            "WATCH_IR_DUPLICATE_ID store 里出现同 id 双图：%s —— "
+                            "运行池只装一份（保留归档名==id 的那份），但盘上两份都在；"
+                            "请按台账 AF-851 处置（改名或删多余归档）",
+                            rec["duplicate_automation_ids"],
+                        )
                 elif recovered:
                     logging.getLogger("autoforge.live").warning(
                         "WATCH_IR_RESYNCED store 现状与 watch 基线重新一致（drift_since=%s）",

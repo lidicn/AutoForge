@@ -368,6 +368,9 @@ def _watch_health(store: "GraphStore | None") -> dict[str, Any]:
         "store_sha": str(data.get("store_sha") or ""),
         "drifted": bool(data.get("drifted")),
         "matches_store": bool(data.get("matches_store")),
+        # AF-851（C③）：同 id 双图是 store 自相矛盾，对账必须让人看得见。
+        "duplicate_automation_ids": data.get("duplicate_automation_ids") or {},
+        "store_consistent": bool(data.get("store_consistent", True)),
         "checked_at": str(data.get("checked_at") or ""),
         "drift_since": data.get("drift_since"),
         "stale": True,
@@ -1213,6 +1216,59 @@ def _catalog_known_entities(store: GraphStore) -> set[str] | None:
     return ids or None
 
 
+#: AF-851：图的主键只能是 automation id。同 id 出现在**另一个归档名**下 ⇒ 拒绝落库。
+#: 现场（2026-12-14）：approve 洗衣机 v4 时名字用的是中文自动化名，盘上多出
+#: `西门子洗衣机洗完提醒/v1.json`，而原图仍在 `af_wash_done/v3.json`——两份 id 相同、
+#: 都 enabled，重启后 watch 把两版一起装进运行池（5 条变 6 条），随后误播。
+AUTOMATION_ID_CONFLICT = "AUTOMATION_ID_CONFLICT"
+
+
+def _automation_ids_of_record(record: Mapping[str, Any]) -> list[str]:
+    """一条版本记录里的 automation id 列表（容器 `automations` 或单条两种形状都认）。"""
+    graph = record.get("graph") if isinstance(record, Mapping) else None
+    if not isinstance(graph, Mapping):
+        return []
+    autos = graph.get("automations")
+    rows = autos if isinstance(autos, list) else [graph]
+    out: list[str] = []
+    for row in rows:
+        if isinstance(row, Mapping):
+            aid = str(row.get("id") or "").strip()
+            if aid and aid not in out:
+                out.append(aid)
+    return out
+
+
+def _automation_owners(store: GraphStore) -> dict[str, list[str]]:
+    """id → 拥有该 id 的归档名列表（按 store.history 顺序，去重保序）。
+
+    只看每个归档的**最新版本**：旧版本里的 id 已被后续版本取代，不该拿它判冲突。
+    bootstrap 样例同样在册——它们也真的会被装进 watch，一起算。
+    """
+    latest: dict[str, int] = {}
+    for record in store.history():
+        name = str(record.get("name", ""))
+        ver = int(record.get("version") or 0)
+        if name and (name not in latest or ver > latest[name]):
+            latest[name] = ver
+    owners: dict[str, list[str]] = {}
+    for name in sorted(latest):
+        try:
+            record = store.load_record(name, latest[name])
+        except (OSError, ValueError, KeyError):
+            continue
+        for aid in _automation_ids_of_record(record):
+            owners.setdefault(aid, [])
+            if name not in owners[aid]:
+                owners[aid].append(name)
+    return owners
+
+
+def duplicate_automation_ids(store: GraphStore) -> dict[str, list[str]]:
+    """同 id 被**两个及以上**归档名持有 ⇒ {id: [归档名…]}（AF-851 C③ 对账用）。"""
+    return {aid: names for aid, names in _automation_owners(store).items() if len(names) > 1}
+
+
 def save_graph(
     store: GraphStore,
     ir: Mapping[str, Any],
@@ -1255,6 +1311,26 @@ def save_graph(
     count = len(list(graph))
     if not allow_bulk:
         _check_blast(count, f"本次归档 {str(name).strip()!r} 含 {count} 条自动化")
+    # AF-851（B）：**图的主键只能是 automation id**——同 id 已经住在另一个归档名下时，
+    # 再落第二份就是「同 id 双图并存」，重启后两份都会被装进运行池。⛔ 不静默择优、
+    # ⛔ 不自动合并覆盖（那会悄悄改掉别人名下的归档），具名拒，让人改名或改 id。
+    _target = str(name).strip()
+    _owners = _automation_owners(store)
+    _clashes = []
+    for _auto in graph:
+        _others = [n for n in _owners.get(_auto.id, []) if n != _target]
+        if _others:
+            _clashes.append((_auto.id, _others))
+    if _clashes:
+        _detail = "；".join(
+            f"id={aid!r} 已在归档 {names!r}" for aid, names in _clashes[:3]
+        )
+        raise ServiceError(
+            f"{AUTOMATION_ID_CONFLICT}: 拒绝归档 {_target!r}——{_detail}。"
+            "同一个 automation id 只允许住在一个归档名下（否则重启后 watch 会把两份同 id 图"
+            "一起装进运行池、同一条自动化跑两遍）。修法：改用原归档名追加版本，或先把这条的 id 改成唯一值",
+            status=409,
+        )
     # v1.3.0 所有权隔离：已归属他人的归档不能覆盖（归属为空视为公共，放行）
     prev_owner = _existing_owner(store, str(name).strip())
     if prev_owner and owner and prev_owner != owner:
@@ -1531,9 +1607,16 @@ def l2_summary_of(ir_payload: Mapping[str, Any]) -> list[dict[str, str]]:
 
 
 def _build_merged_ir(store: GraphStore) -> dict[str, Any] | None:
-    """把所有用户部署的 graph 最新版本合并成一个 IR，供 watch 一次性挂全部自动化。"""
+    """把所有用户部署的 graph 最新版本合并成一个 IR，供 watch 一次性挂全部自动化。
+
+    AF-851（C）：同 id 双图**不许一起进运行池**。落库面已经拒新冲突，但盘上可能还躺着
+    历史遗留（现场那两份就是）。这里按 id 去重，确定性地只留一份：
+    优先「归档名 == id」的那份（那是主键正确的形状），否则留最新保存的；被丢掉的那份
+    喊 ERROR 具名码，⛔ 不静默——它还在盘上，等人或 reconcile 处置。
+    """
     # 1. 取每个 graph 名的最新版本，跳过 bootstrap examples（note 字段标记）
     latest: dict[str, int] = {}
+    saved_at: dict[str, str] = {}
     for record in store.history():
         name = str(record.get("name", ""))
         ver = int(record.get("version") or 0)
@@ -1542,11 +1625,14 @@ def _build_merged_ir(store: GraphStore) -> dict[str, Any] | None:
             continue
         if name not in latest or ver > latest[name]:
             latest[name] = ver
+            saved_at[name] = str(record.get("saved_at") or "")
     # 2. 加载所有 automations（用 auto.raw，nodes/edges/meta 都在顶层）
     all_autos: list[dict] = []
     # D3（2026-11-05 实证）：**archived 标签＝装载闸**——归档件不该被 watch 装进运行时。
     # 此前只有展示层认这个标签，结果「界面上归档了、底下还在真跑」（今晨实证持续触发）。
     archived = {n for n, ts in store.all_tags().items() if "archived" in ts}
+    #: (归档名, saved_at, automation id, raw) —— 先收齐再按 id 选唯一赢家
+    candidates: list[tuple[str, str, str, dict]] = []
     for name, ver in latest.items():
         if name in archived:
             continue
@@ -1555,9 +1641,35 @@ def _build_merged_ir(store: GraphStore) -> dict[str, Any] | None:
             for auto in getattr(graph, "automations", []) or []:
                 d = getattr(auto, "raw", None)
                 if d:
-                    all_autos.append(d)
+                    candidates.append((name, saved_at.get(name, ""), str(d.get("id") or ""), d))
         except Exception as e:
             logger.warning("_build_merged_ir: 跳过 graph %s@%s: %r", name, ver, e)
+    winners: dict[str, tuple[str, str, dict]] = {}
+    for name, ts, aid, d in candidates:
+        if not aid:
+            continue
+        cur = winners.get(aid)
+        if cur is None:
+            winners[aid] = (name, ts, d)
+            continue
+        # 谁留下：归档名 == id 的优先（主键正确的形状），其次 saved_at 新的；稳定可复现
+        new_is_primary = name == aid and cur[0] != aid
+        new_is_newer = cur[0] != aid and ts > cur[1]
+        if new_is_primary or new_is_newer:
+            winners[aid] = (name, ts, d)
+            logger.error(
+                "MERGED_IR_DUPLICATE_ID 同 id %r 出现在多个归档：装载保留 %r，本次丢弃 %r"
+                "（盘上两份都还在，reconcile 会继续报；处置见台账 AF-851）",
+                aid, name, cur[0],
+            )
+        else:
+            logger.error(
+                "MERGED_IR_DUPLICATE_ID 同 id %r 出现在多个归档：装载保留 %r，本次丢弃 %r"
+                "（盘上两份都还在，reconcile 会继续报；处置见台账 AF-851）",
+                aid, cur[0], name,
+            )
+    chosen = {id(v[2]) for v in winners.values()}
+    all_autos: list[dict] = [d for _n, _t, aid, d in candidates if not aid or id(d) in chosen]
     if not all_autos:
         return None
     # 3. 收集 entity → [auto_id]，再统一分配递增 priority（避免遍历 do 节点时反复覆盖）
@@ -1574,6 +1686,61 @@ def _build_merged_ir(store: GraphStore) -> dict[str, Any] | None:
         for i, auto in enumerate(autos, start=1):
             auto.setdefault("meta", {})["priority"] = i
     return {"version": 1, "automations": all_autos}
+
+
+def _rollback_approve_write(
+    store: GraphStore,
+    ps: "PendingStore",
+    op: Mapping[str, Any],
+    payload: Mapping[str, Any],
+    save_name: str,
+    write_state: Mapping[str, Any] | None,
+    result: dict[str, Any],
+) -> None:
+    """AF-851（A）：approve 装载失败时把 store 退回到落盘前，并把待批**重新入队**可重试。
+
+    回执口径（⛔ 不许把成败含糊掉）：`store_rollback` ∈
+    `rolled_back`（盘上已退回）/ `not_rolled_back`（回滚本身失败，附原因）/
+    `not_needed`（这次没写盘或装载成功）；`deploy_state` 同步为
+    `rolled_back` 或 `stored_not_loaded`。回滚成功再把原 payload 重新入队并给
+    `pending_requeued`（拿到授权码的那条不该因为一次抢锁失败就白烧一枚码）。
+    """
+    if write_state is None or not save_name:
+        result["store_rollback"] = "not_needed"
+        result["deploy_state"] = "stored_not_loaded"
+        return
+    try:
+        undo = store.restore_write_state(save_name, write_state)
+    except Exception as exc:  # noqa: BLE001 —— 回滚失败必须如实报，⛔ 不许当作已回滚
+        result["store_rollback"] = "not_rolled_back"
+        result["store_rollback_error"] = f"{type(exc).__name__}: {exc}"
+        result["deploy_state"] = "stored_not_loaded"
+        logger.error(
+            "APPROVE_STORE_ROLLBACK_FAILED 装载失败且 store 回滚失败（盘上可能已双图并存）："
+            "name=%s err=%s", save_name, exc,
+        )
+        return
+    result["store_rollback"] = "rolled_back"
+    result["store_rollback_detail"] = undo
+    result["deploy_state"] = "rolled_back"
+    try:
+        again = ps.submit(
+            str(op.get("tool") or "af_save"),
+            payload,
+            summary=str(op.get("summary") or ""),
+            blast_radius=dict(op.get("blast_radius") or {}),
+            submitted_by=str(op.get("submitted_by") or ""),
+            agent_key=op.get("agent"),
+        )
+        result["pending_requeued"] = again.op_id
+        result["next_action"] = (
+            f"store 已回滚到 approve 前；待批已重新入队（{again.op_id}），"
+            "等监听面恢复后再批准即可重试"
+        )
+    except Exception as exc:  # noqa: BLE001 —— 入队失败只影响"能否一键重试"，不影响回滚事实
+        result["pending_requeued"] = None
+        result["pending_requeue_error"] = f"{type(exc).__name__}: {exc}"
+        result["next_action"] = "store 已回滚到 approve 前；请重新提交这条部署（原待批已消费）"
 
 
 def approve_pending(store: GraphStore, op_id: str, reviewer: str = "human") -> dict[str, Any]:
@@ -1610,6 +1777,10 @@ def approve_pending(store: GraphStore, op_id: str, reviewer: str = "human") -> d
         if not submitter:
             self_check = "unverified_submitter"  # ADM B-11：无提交人信息，自批检查无法生效
         payload = op["payload"]
+        # AF-851（A）：approve 的「写盘＋装载」是一个事务——先在落盘**之前**抓字节状态，
+        # 装载失败时用它原样退回（现场：报回滚但 store 已落 ⇒ 重启后同 id 双图并存）。
+        _save_name = str(payload.get("name", "")).strip()
+        _write_state = store.capture_write_state(_save_name) if _save_name else None
         result = save_graph(
             store,
             payload.get("ir"),
@@ -1677,8 +1848,12 @@ def approve_pending(store: GraphStore, op_id: str, reviewer: str = "human") -> d
             #     （落库成了、运行面没换——**这是要人看见的那一格**）。
             watch_ok = bool(watch_res.get("ok"))
             result["watch_ok"] = watch_ok
-            result["deploy_state"] = "applied" if watch_ok else "stored_not_loaded"
-            if not watch_ok:
+            if watch_ok:
+                result["deploy_state"] = "applied"
+                result["store_rollback"] = "not_needed"
+            else:
+                # AF-851（A）：装载失败 ⇒ **store 也退回去**。旧实现只报 watch 失败、盘上
+                # 那份新版本照留 ⇒ 重启后 watch 把新旧两份同 id 图一起装进运行池（误播现场）。
                 result["watch_code"] = str(watch_res.get("code") or watch_res.get("reason") or "")
                 result["watch_error"] = str(
                     watch_res.get("error") or watch_res.get("reason") or "watch 未能装载"
@@ -1686,6 +1861,9 @@ def approve_pending(store: GraphStore, op_id: str, reviewer: str = "human") -> d
                 logger.error(
                     "APPROVE_WATCH_LOAD_FAILED 待批已落库但运行面没换新：op=%s code=%s reason=%s",
                     op_id, result["watch_code"], watch_res.get("reason"),
+                )
+                _rollback_approve_write(
+                    store, ps, op, payload, _save_name, _write_state, result
                 )
             # 记账失败不回滚已起的监听（口径同 start_watch 的 WATCH_START_AUDIT_RECORD_FAILED）。
             try:
@@ -1706,8 +1884,9 @@ def approve_pending(store: GraphStore, op_id: str, reviewer: str = "human") -> d
         result["watch_error"] = str(e)
         # AF-845：异常也是"落库成功、装载失败"，⛔ 不能只留在 JSON 里当成功。
         result["watch_ok"] = False
-        result["deploy_state"] = "stored_not_loaded"
         result["watch_code"] = "WATCH_START_EXCEPTION"
+        # AF-851：异常这一档同样是装载失败 ⇒ store 一并回滚（⛔ 不回滚就是"假回滚"）。
+        _rollback_approve_write(store, ps, op, payload, _save_name, _write_state, result)
     return result
 
 
