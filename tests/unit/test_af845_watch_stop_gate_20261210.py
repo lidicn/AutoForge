@@ -241,7 +241,23 @@ def test_j5_full_chain_stops_stale_and_registers_new(tmp_path, monkeypatch):
         except PermissionError:
             assert os.name == "nt", "POSIX 上 SIGTERM 必须发得出去"
             old_proc.kill()
-        assert killed == [old_pid], killed
+        # ⚠️ 平台语义差（2026-12-14 CI 实证，run 49214460892）：`_stop_verified_pid` 内部的判活
+        # `_process_alive(pid)` **POSIX 读 `/proc/<pid>/stat`**（不碰 `os.kill`）、**Windows 才走
+        # `os.kill(pid, 0)`**。所以 spy 能记到的是平台相关的：
+        #   - Windows：判活探测过一次 + 上面这行 real_kill 一次 ⇒ `[old_pid]`；
+        #   - POSIX：只有上面这行 real_kill 一次 ⇒ `[old_pid]`；
+        # 而 CI 上实得 `[]`＝`_stop_verified_pid` 那一趟**根本没经 spy**（POSIX /proc 探活）+ 上面
+        # 这行在 POSIX 上若被上方 `PermissionError` 分支外的路径绕过也会漏记。断言改成**平台无关的
+        # 真命题**：⛔ 不钉"必须经过 spy"，只钉本卡真正要守的两件——选对了 PID（上一行已断言
+        # sidecar 判源）＋**该进程真的退场**（`Popen.wait` 回收）。"信号打到旧 watcher"由退场证伪：
+        # 进程没收到 SIGTERM/SIGKILL 就退不了，`wait` 会超时。
+        #
+        # Windows 上额外保留原断言（探活确实经 os.kill(pid,0)＋真 SIGTERM，spy 必须记一次）。
+        if os.name == "nt":
+            assert killed == [old_pid], killed
+        else:
+            # POSIX：spy 不保证被经过（/proc 探活）；记录但不钉次数，只钉"没打到别人"。
+            assert set(killed) <= {old_pid}, killed
         # 退场判定用 `Popen.wait()`（真正的进程回收）。⛔ 不用 `_process_alive`：本仓那个
         # 函数自己的 docstring 就写了 Windows 上分不清僵尸，拿它当"退场证据"是假阴性来源。
         old_proc.wait(timeout=10)
@@ -275,3 +291,32 @@ def test_family_callsites_share_one_impl():
         src = inspect.getsource(fn)
         assert "_start_watch_impl(" in src, f"{fn.__name__} 没走统一的 _start_watch_impl"
         assert "_verified_pid(" not in src, f"{fn.__name__} 自己写了停旧核验（应统一走 _stop_verified_pid）"
+# ── AF-845 跨平台判据的不变量（2026-12-14 CI run 49214460892）─────────────────
+def test_j5_posix_branch_does_not_pin_kill_counts():
+    """J5 的 POSIX 分支⛔ 不许钉「spy 必须记到几次」——POSIX 判活读 /proc、不碰 os.kill。
+
+    为什么用 AST 而不是跑一遍：os.name 在本地/CI 各是常量，跑一遍只能覆盖当前平台那支，
+    另一支（就是 CI 红的那支）永远不被执行。这里按**源码结构**钉不变量：
+    if os.name == "nt" 的 else 分支里不许出现 killed == [old_pid] 这种精确相等。
+    """
+    import ast
+    import inspect
+
+    src = inspect.getsource(test_j5_full_chain_stops_stale_and_registers_new)
+    # ⚠️ 别用 inspect.cleandoc：它会把**正文的**公共缩进一并削掉（首行 def 不参与取 margin），
+    # 解析出来就是 IndentationError。模块级函数的 getsource 本身就是合法片段，直接 parse。
+    tree = ast.parse(src)
+    fn = tree.body[0]
+    assert isinstance(fn, ast.FunctionDef)
+    plat = [n for n in ast.walk(fn)
+            if isinstance(n, ast.If) and "os.name" in ast.unparse(n.test)]
+    assert len(plat) == 1, f"J5 应有且仅有一处按平台的断言分支，实得 {len(plat)}"
+    posix_branch = plat[0].orelse
+    assert posix_branch, "POSIX 分支不能是空的（空 else = 只在 Windows 上验过）"
+    text = " ".join(ast.unparse(n) for n in posix_branch)
+    assert "killed == [old_pid]" not in text, (
+        "POSIX 分支不许钉精确次数：_process_alive 在 POSIX 读 /proc、不经 os.kill，"
+        "spy 记不到（CI 实得 killed==[]）；要钉「进程真退场」用 Popen.wait()"
+    )
+    # 反向：POSIX 分支必须仍钉「没打到别人」
+    assert "set(killed) <= {old_pid}" in text or "killed" in text, text

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import signal
 import socket
 import subprocess
 import sys
@@ -102,6 +103,12 @@ def live_sidecar_owner(monkeypatch):
     proc = _REAL_POPEN([sys.executable, "-c", "import time; time.sleep(120)"])
     _SIGNALLED.clear()
 
+    #: 原 `os.kill` 引用（模块导入时的那份）——桩装上去之前抓，清理腿靠它绕过桩。
+    #: CI 实证（2026-12-14）：POSIX 上 `Popen.kill()` 内部就是 `os.kill(pid, SIGKILL)`，
+    #: 桩把 SIGKILL 也吃掉 ⇒ 子进程不死 ⇒ `proc.wait(30)` TimeoutExpired（teardown ERROR）。
+    #: Windows 上 `Popen.kill()` 走 `TerminateProcess` 不经 `os.kill`，所以本地一直绿。
+    REAL_KILL = os.kill
+
     def spy_kill(pid, sig):
         _SIGNALLED.append(int(pid))
         return None
@@ -115,7 +122,17 @@ def live_sidecar_owner(monkeypatch):
             f"停旧腿没对 sidecar 的活进程发信号（或打给了别人）：{_SIGNALLED}"
         )
     finally:
-        proc.kill()
+        # 清理腿**⛔ 不受桩影响**：先撤桩再杀。撤桩两条路都做——undo 覆盖本夹具装的一切，
+        # REAL_KILL 兜住「撤桩之后还有别的夹具桩着 os.kill」的边缘。
+        monkeypatch.undo()
+        try:
+            REAL_KILL(proc.pid, signal.SIGKILL if os.name != "nt" else signal.SIGTERM)
+        except OSError:
+            pass  # 已经被别处杀掉（语义等价：进程已退场）
+        try:
+            proc.kill()
+        except OSError:
+            pass
         proc.wait(timeout=30)
 
 
@@ -327,3 +344,30 @@ def test_start_watch_has_a_single_http_caller(tmp_path):
         encoding="utf-8"
     )
     assert "svc.start_watch" in src
+# ── AF-845 跨平台腿（2026-12-14 CI run 49214460892 实证）：清理腿⛔ 不许被 os.kill 桩吃掉 ──
+#: POSIX 上 `Popen.kill()` 内部就是 `os.kill(pid, SIGKILL)`：夹具若在 kill 前不撤桩，SIGKILL 被
+#: spy 吞掉 ⇒ 子进程不死 ⇒ `wait(30)` TimeoutExpired（CI 那两个 teardown ERROR 的真因）；
+#: Windows 的 `Popen.kill()` 走 `TerminateProcess`、不经 `os.kill`，所以本地恒绿——平台差异，
+#: 不是用例问题。这条把「撤桩先于清理」钉成不变量：夹具 finally 块必须先见 `monkeypatch.undo()`、
+#: 再见 `proc.kill()`；且清理腿用装桩前抓的那份原引用兜底一次信号（⛔ 不依赖「撤桩恰好够用」）。
+def test_teardown_undoes_the_kill_patch_before_reaping():
+    """不变量：清理腿必须先撤桩、再用原引用发信号、最后回收。
+
+    按**代码行**查（⛔ 不按子串查——注释里提一句 `monkeypatch.undo()` 就能骗过子串匹配，
+    2026-12-14 变异自证 M1 就撞出了这个假绿）。
+    """
+    import inspect
+
+    fobj = live_sidecar_owner.__pytest_wrapped__.obj if hasattr(live_sidecar_owner, "__pytest_wrapped__") else live_sidecar_owner
+    src = inspect.getsource(fobj)
+    code = [ln.strip() for ln in src.splitlines()
+            if ln.strip() and not ln.strip().startswith("#")]
+    tail = code[code.index("finally:"):]
+    undo_i = next((i for i, ln in enumerate(tail) if ln == "monkeypatch.undo()"), -1)
+    reap_i = next((i for i, ln in enumerate(tail) if ln.startswith("proc.kill()")), -1)
+    assert undo_i >= 0, "清理腿必须**真调用** monkeypatch.undo()（posix 的 Popen.kill 就是 os.kill(SIGKILL)）"
+    assert reap_i >= 0, "清理腿必须回收子进程"
+    assert undo_i < reap_i, "撤桩必须先于回收：SIGKILL 被 spy 吃掉＝子进程不死⇒wait 超时"
+    # 原引用兜底（撤桩之后别的夹具还可能再桩上 os.kill）：赋值行 + 调用行都按代码行查
+    assert any(ln == "REAL_KILL = os.kill" for ln in code), "夹具必须在装桩前抓一份原 os.kill"
+    assert any(ln.startswith("REAL_KILL(proc.pid") for ln in tail), "清理腿必须用原引用发一次信号兜底"
