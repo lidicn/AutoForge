@@ -109,6 +109,11 @@ def _trigger_to_dict(t: Trigger, _depth: int = 0) -> dict[str, Any]:
         out["from"] = t.from_
     if t.to is not None:
         out["to"] = t.to
+    # AF-849：数值阈值边界（投影即真值——漏了它 fidelity 会把阈值触发器"回写丢字段"）
+    if getattr(t, "above", None) is not None:
+        out["above"] = t.above
+    if getattr(t, "below", None) is not None:
+        out["below"] = t.below
     if t.event is not None:
         out["event"] = t.event
     if t.offset is not None:

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
@@ -48,6 +49,8 @@ __all__ = [
     "AskSpec",
     "AskAnswer",
     "Trigger",
+    "threshold_shape_error",
+    "THRESHOLD_KEYS",
     "Node",
     "Edge",
     "VarDecl",
@@ -267,6 +270,76 @@ def normalize_weekdays(value: Any) -> tuple[int, ...] | None:
     return tuple(out) or None
 
 
+#: AF-849：数值阈值边界键（`Trigger.above` / `Trigger.below` 的 IR 拼写）。
+THRESHOLD_KEYS = ("above", "below")
+
+
+def threshold_shape_error(
+    *,
+    type_: Any,
+    to: Any = None,
+    from_: Any = None,
+    above: Any = None,
+    below: Any = None,
+) -> str | None:
+    """数值阈值触发器的形状判据：合法返回 None，非法返回**可读的拒绝理由**。
+
+    **单一判据源**：结构化构造（`Trigger.__post_init__`，防手工构造/旧归档）与
+    build 闸（`validate_automation` 对 raw dict 预扫，给 400 一句人话）都调它，
+    ⛔ 不许两处各写一份规则——规则一分叉，就会出现"闸放行、运行期按另一套解"。
+
+    规则（AF-849 + AF-PM 卡面 §二）：
+    1. `above` / `below` 只能用于 `state` 触发器；写在 time/sun/group/event 上 ⇒ 拒
+       （写在没人读的触发器上＝静默失效，正是本卡要杀的形状）；
+    2. 两者**互斥**：同时给出 ⇒ 拒（方向二义）；
+    3. 与 `to` 互斥：`to` 是精确字符串匹配，阈值是数值跨过，混写必然一真一假 ⇒ 拒；
+    4. 与 `from` 互斥：跨过的"前值一侧"已由 `above`/`below` 自身定义，
+       再给 `from` 就是第二个前值真相 ⇒ 拒（⛔ 不"只取一个"静默择优）；
+    5. 数值必须是有限实数（bool / 字符串 / NaN / ±Inf 均拒）——非数值状态本来
+       也就一律不触发，但**写成非数值是 IR 形状错误**，该在 build 期红，不留给运行期。
+    """
+    if above is None and below is None:
+        return None
+    if above is not None and below is not None:
+        return "above 与 below 不能同时给出（上跨/下跨方向互斥）"
+    key = "above" if above is not None else "below"
+    value = above if above is not None else below
+    if type_ != "state":
+        return f"{key} 只能用于 state 触发器（收到 type={type_!r}）——否则该阈值没有任何求值路径"
+    if to is not None:
+        return f"{key} 与 to 互斥（to 是精确字符串匹配，{key} 是数值跨过），不能同时给出"
+    if from_ is not None:
+        return f"{key} 与 from 互斥（跨过的前值侧已由 {key} 定义），不能同时给出"
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return f"{key} 必须是数值（收到 {value!r}：{type(value).__name__}）"
+    if not math.isfinite(float(value)):
+        return f"{key} 必须是有限数值（收到 {value!r}）"
+    return None
+
+
+def _scan_threshold_shapes(trigger: Any, where: str) -> None:
+    """对 raw dict 形态的触发器递归预扫阈值形状；非法即抛带位置的 `IRValidationError`。
+
+    为什么要在 jsonschema 之前扫：schema 的 `allOf/not/then` 只能报
+    "is not valid under any of the given schemas"——用户看不懂，也不会知道是
+    `above` 撞了 `to`。这里直接给一句可执行的拒绝理由（⛔ 不替代 schema，
+    只是让 400 说人话；两条腿共用一个判据函数，不会分叉）。
+    """
+    if not isinstance(trigger, Mapping):
+        return
+    err = threshold_shape_error(
+        type_=trigger.get("type"),
+        to=trigger.get("to"),
+        from_=trigger.get("from"),
+        above=trigger.get("above"),
+        below=trigger.get("below"),
+    )
+    if err is not None:
+        raise IRValidationError(f"IR 校验失败：{where}: {err}")
+    for i, sub in enumerate(trigger.get("sources") or ()):
+        _scan_threshold_shapes(sub, f"{where}.sources[{i}]")
+
+
 @dataclass(frozen=True)
 class Trigger:
     """`on` 节点的触发源。
@@ -276,6 +349,14 @@ class Trigger:
         sun   —— 太阳历事件（sunrise/sunset，可带 offset）
         time  —— 定时（`at` = "HH:MM"），可带 `weekdays` 限定星期（AF-847）
         group —— 多源组合（and/or），避免图膨胀
+
+    数值阈值（AF-849，仅 `state` 触发，**与 `to`/`from` 互斥**）：
+
+    - ``above: X`` —— 状态从 ≤X 侧跨到 **>X** 侧时触发（严格大于；`=X` 不触发）；
+    - ``below: X`` —— 状态从 ≥X 侧跨到 **<X** 侧时触发（严格小于；`=X` 不触发）。
+
+    语义细节（跨过 vs 在位）与 fail-closed 口径见 `af_threshold` 模块 docstring——
+    那是**唯一实现**，触发器这里只存字段，⛔ 不在这里再解一遍语义。
     """
 
     type: str
@@ -289,6 +370,10 @@ class Trigger:
     sources: tuple["Trigger", ...] = ()
     #: AF-847：仅 `time` 触发消费。0=周一 … 6=周日；`None`＝每天（全周）。
     weekdays: tuple[int, ...] | None = None
+    #: AF-849：数值阈值上/下边界（仅 `state`，与 `to`/`from` 互斥）。
+    #: 保留原始数值类型（int/float）以让 IR 投影逐字回写。
+    above: int | float | None = None
+    below: int | float | None = None
 
     def __post_init__(self) -> None:
         normalized = normalize_weekdays(self.weekdays)
@@ -302,6 +387,17 @@ class Trigger:
                 f"weekdays 只能用于 time 触发器（收到 type={self.type!r}）——"
                 "否则星期过滤会静默失效，请把触发器改成 type=\"time\" 或在别处表达"
             )
+        # AF-849：阈值形状的**第二道闸**。schema 已挡新归档，这里防手工构造/旧归档：
+        # ⛔ 绝不允许"写了两处、只取一处"的静默择优（那正是本卡要杀的失效形状）。
+        err = threshold_shape_error(
+            type_=self.type,
+            to=self.to,
+            from_=self.from_,
+            above=self.above,
+            below=self.below,
+        )
+        if err is not None:
+            raise ValueError(f"触发器形状非法（{self.type}）：{err}")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], _depth: int = 0) -> "Trigger":
@@ -321,6 +417,8 @@ class Trigger:
                 cls.from_dict(s, _depth=_depth + 1) for s in data.get("sources", ())
             ),
             weekdays=normalize_weekdays(data.get("weekdays")),
+            above=data.get("above"),
+            below=data.get("below"),
         )
 
     def entity_ids(self, _depth: int = 0) -> set[str]:
@@ -841,6 +939,19 @@ def _schema() -> dict[str, Any]:
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
+def _scan_threshold_shapes_in_doc(doc: Any, where: str) -> None:
+    """整篇 IR（含 group 子自动化）里所有 `trigger` 键逐个预扫；⛔ 不依赖节点嵌套形状。"""
+    if isinstance(doc, Mapping):
+        for key, value in doc.items():
+            sub_where = f"{where}.{key}" if where else str(key)
+            if key == "trigger":
+                _scan_threshold_shapes(value, sub_where)
+            _scan_threshold_shapes_in_doc(value, sub_where)
+    elif isinstance(doc, (list, tuple)):
+        for i, item in enumerate(doc):
+            _scan_threshold_shapes_in_doc(item, f"{where}[{i}]")
+
+
 def validate_automation(data: Mapping[str, Any], *, root_key: str | None = None) -> None:
     """按 JSON Schema 校验单条 Automation，失败抛 IRValidationError。
 
@@ -852,6 +963,9 @@ def validate_automation(data: Mapping[str, Any], *, root_key: str | None = None)
     Starlette 兜成 500；这一层改不成 400 的话，后面所有的预算都轮不到发言。
     """
     check_ir_depth(data, f"validate_automation(root_key={root_key!r})")
+    # AF-849：阈值形状预扫先于人话之外的结构校验——schema 只能报"不符合任一分支"，
+    # 这里给一句能改的拒绝理由（同一判据函数，与 `Trigger.__post_init__` 不分叉）。
+    _scan_threshold_shapes_in_doc(data, "")
     schema = _schema()
     validator = Draft202012Validator(schema)
     if root_key:

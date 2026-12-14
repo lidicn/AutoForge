@@ -16,7 +16,13 @@ import time
 import uuid
 from typing import Any, Mapping
 
-from .af_ir import IR_VERSION, MAX_EXPR_DEPTH, load_graph, normalize_weekdays
+from .af_ir import (
+    IR_VERSION,
+    MAX_EXPR_DEPTH,
+    load_graph,
+    normalize_weekdays,
+    threshold_shape_error,
+)
 from .af_spec import SpecError
 
 __all__ = [
@@ -472,7 +478,14 @@ def draft_intent(
             action_desc = f"{len(raw_actions)}个动作"
     else:
         action_desc = "询问"
-    summary = f"{when.get('entity', '')} {when.get('to', '')} → {action_desc}"
+    # AF-849：阈值触发在回执里要读得出来（"功率 > 100 → …"），⛔ 别渲染成空的目标态
+    if "above" in when:
+        when_desc = f"> {when['above']}"
+    elif "below" in when:
+        when_desc = f"< {when['below']}"
+    else:
+        when_desc = when.get("to", "")
+    summary = f"{when.get('entity', '')} {when_desc} → {action_desc}"
     ref = _staging.put(graph, summary, resolved)
 
     # 决策门采样：仅当调用方传入 session_id（同一次 compose 请求内稳定）才累加
@@ -534,6 +547,17 @@ def _resolve_trigger(when: dict[str, Any], resolved: dict[str, str], catalog: An
             fix={"example": {"when": {"type": "time", "at": "07:00", "weekdays": [0, 1, 2, 3, 4]}}},
         )
 
+    # AF-849：意图侧 `when.above/below` 必须**透传或当场拒**——⛔ 不许像 AF-847 之前的
+    # `weekdays` 那样"键在、没人读"（那是本仓最贵的失效形状：draft 绿、真机永远不触发）。
+    for key in ("above", "below"):
+        if key in when and t_type != "state":
+            raise DraftError(
+                "E_INVALID_WHEN",
+                f"when.{key} 只能用于 state 触发器，收到 type={t_type!r}"
+                "——写在其它触发器上这个阈值没有任何求值路径（静默失效），请改成 state",
+                fix={"example": {"when": {"type": "state", "entity": "功率", "above": 100}}},
+            )
+
     # 无实体触发器：只透传时间/事件相关字段，不做实体解析。
     if t_type in ("sun", "time", "event"):
         trigger: dict[str, Any] = {"type": t_type}
@@ -579,6 +603,24 @@ def _resolve_trigger(when: dict[str, Any], resolved: dict[str, str], catalog: An
     for key in ("to", "from"):
         if key in when:
             trigger[key] = when[key]
+    # AF-849：阈值边界透传；形状（只能 state／两向互斥／与 to·from 互斥）用**同一个**
+    # 判据函数复核，⛔ 不在起草层另写一份"看起来合法"的规则（AF-780 的假绿就是这么来的）。
+    for key in ("above", "below"):
+        if key in when:
+            trigger[key] = when[key]
+    _err = threshold_shape_error(
+        type_=t_type,
+        to=trigger.get("to"),
+        from_=trigger.get("from"),
+        above=trigger.get("above"),
+        below=trigger.get("below"),
+    )
+    if _err is not None:
+        raise DraftError(
+            "E_INVALID_WHEN",
+            _err,
+            fix={"example": {"when": {"type": "state", "entity": "功率", "above": 100}}},
+        )
     return trigger
 
 

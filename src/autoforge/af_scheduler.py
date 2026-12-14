@@ -23,6 +23,7 @@ from .af_executor import EMIT_TIMER_KIND, NodeExecutor
 from .af_instance import Instance, InstanceManager, make_eval_context
 from .af_ir import Automation, Graph, Node, Trigger, check_trigger_depth, evaluate
 from .af_state import StateProvider, make_resolver
+from .af_threshold import crosses, has_threshold, level_holds, previous_state_of
 from .af_time import TimeSource, SystemTimeSource, matches_at, parse_duration
 from .af_fire_recorder import FireRecorder
 
@@ -451,6 +452,17 @@ class Scheduler:
             return False
         if trig.entity_id and trig.entity_id != event.entity_id:
             return False
+        # AF-849：数值阈值（above/below）**先于** to/from 分派——三者互斥是 build 闸的
+        # 硬约束，这里⛔ 不做"哪个优先"的静默择优（那正是要杀的失效形状）。
+        # 判据是「跨过」：需要前值（payload.previous_state 优先，其次 old_state）与新值两端；
+        # 任一端非数值 ⇒ False（fail-closed：掉线/unknown 绝不当 0 处理）。
+        if has_threshold(trig):
+            return crosses(
+                previous_state_of(event.payload),
+                event.state,
+                above=trig.above,
+                below=trig.below,
+            )
         if trig.to is not None and event.state != trig.to:
             return False
         if trig.from_ is not None and event.payload.get("old_state") != trig.from_:
@@ -473,6 +485,10 @@ class Scheduler:
                 current = snap.get(sub.entity_id)
             except Exception:
                 return False
+            # AF-849：阈值子条件在 group 里按**在位**判（快照求不了"跨过"：没有前值）。
+            # 口径与 `af_threshold.level_holds` 同源；非数值 ⇒ False（fail-closed）。
+            if has_threshold(sub):
+                return level_holds(current, above=sub.above, below=sub.below)
             if sub.to is not None and current != sub.to:
                 return False
             if sub.from_ is not None:
@@ -500,6 +516,20 @@ class Scheduler:
         """
         if pending.to is None and pending.trigger is None:
             return False
+        if pending.trigger is not None and has_threshold(pending.trigger):
+            # AF-849：阈值入口的 `for`——到期复查看**还在不在阈值那一侧**（在位判据）。
+            # ⛔ 不能用 `pending.to`（阈值的 `to` 恒 None ⇒ 旧口径恒 False ⇒ for 永不生效，
+            # 与 AF-839 在 group 上踩的是同一个坑）；非数值/掉线 ⇒ 不成立（fail-closed）。
+            try:
+                snap = self.states.snapshot([pending.entity_id])
+                current = snap.get(pending.entity_id)
+            except Exception:  # noqa: BLE001
+                return False
+            return level_holds(
+                current,
+                above=getattr(pending.trigger, "above", None),
+                below=getattr(pending.trigger, "below", None),
+            )
         # AF-839（2026-12-01）：group 入口的 `for`——复查**整组条件**当前是否仍成立。
         # 旧口径只看 `pending.to`（单条状态的目标态），而 group-and 入口没有单个 `to`
         # ⇒ 恒 False ⇒ 「条件持续 N 分钟才触发」在 group 形状上从未生效。
@@ -517,6 +547,29 @@ class Scheduler:
 
     def _update_pending(self, auto: Automation, node: Node, event: BusEvent, satisfied: bool) -> None:
         trig = _normalize(node.trigger) if node.trigger else None
+        # AF-849：数值阈值的 `for` 按**在位**维持计时，而不是按「本次事件是否跨过」。
+        # 为什么必须分开：跨过只发生在那一次跃变上，之后同实体再上报（值仍在上方）
+        # `_satisfied` 是 False（没有跨过）⇒ 走下面的单条分支会把计时撤掉 ⇒ `for` 永不生效。
+        # 语义（AF-PM 卡面）：状态必须**一直在阈值那一侧**够时长；任一时刻翻回 ⇒ 撤。
+        # 键与单条状态同构（按实体）；`satisfied` 在此分支**故意不读**（跨过≠在位）。
+        if trig is not None and trig.type == "state" and has_threshold(trig):
+            key = (auto.id, node.id, event.entity_id)
+            if not level_holds(event.state, above=trig.above, below=trig.below):
+                self._pending.pop(key, None)  # 翻回阈值另一侧（或掉线/非数值）→ 取消
+                return
+            if key in self._pending:
+                return
+            self._pending[key] = _PendingFor(
+                automation_id=auto.id,
+                node_id=node.id,
+                entity_id=event.entity_id,
+                to=None,
+                started_at=self.clock.monotonic(),
+                duration=parse_duration(node.for_ or "0s"),
+                event=event,
+                trigger=trig,
+            )
+            return
         # AF-839（2026-12-01）：group 入口的 `for` 盯的是**整组条件**，不是某一个实体。
         # 旧实现按 `event.entity_id` 各建一条 pending ⇒ 组里任一实体抖动只撤掉它自己那条，
         # 别的实体的计时照跑 ⇒「条件持续 N 分钟」被同一组的无关变化偷跑掉。
@@ -593,6 +646,11 @@ class Scheduler:
                             return False
                         snap = self.states.snapshot([sub.entity_id])
                         current = snap.get(sub.entity_id)
+                        # AF-849：阈值子条件按在位判（与 `_group_currently_met` 同源）
+                        if has_threshold(sub):
+                            if not level_holds(current, above=sub.above, below=sub.below):
+                                return False
+                            continue
                         if sub.to is not None and current != sub.to:
                             return False
                         if sub.from_ is not None:
@@ -692,6 +750,9 @@ class Scheduler:
                 try:
                     snap = self.states.snapshot([trig.entity_id])
                     current = snap.get(trig.entity_id)
+                    # AF-849：阈值按在位判（同 `af_threshold.level_holds`，非数值 ⇒ False）
+                    if has_threshold(trig):
+                        return level_holds(current, above=trig.above, below=trig.below)
                     return trig.to is None or current == trig.to
                 except Exception:
                     return False
@@ -774,7 +835,7 @@ class Scheduler:
                 # 成功应答过的自动化被静默打死（永不派发）。⇒ 与 event/time/sun 同档：
                 # 不参与前提，退回「只看 if」的旧行为。
                 return None
-            if trig.to is None:
+            if trig.to is None and not has_threshold(trig):
                 # "实体变化"型触发：没有可比对的目标态 ⇒ 不参与前提
                 return None
             if not trig.entity_id:
@@ -795,6 +856,13 @@ class Scheduler:
                     trig.entity_id, trig.to, exc_info=True,
                 )
                 return False
+            # AF-849：阈值入口的前提＝"当前仍在阈值那一侧"（快照可证，非数值 ⇒ 不成立）。
+            # ⛔ 不返 None（"不参与"）：阈值是**可快照证明**的前提，放它不参与会把
+            # 「照度低于 20 才开灯」这种入口的沿判成恒活跃（AF-771 那一类"沿不断"）。
+            if has_threshold(trig):
+                return level_holds(
+                    snap.get(trig.entity_id), above=trig.above, below=trig.below
+                )
             return snap.get(trig.entity_id) == trig.to
         if trig.type != "group":
             # event/time/sun：非状态驱动，无法由当前状态求值 ⇒ 不参与前提

@@ -26,6 +26,7 @@ from .af_ir import IRValidationError, load_graph
 from .af_nl import render_graph
 from .af_runtime import Runtime, build_runtime
 from .af_scanner import DeviceGuardRegistry, StaticScanner, live_preflight
+from .af_state import peek_state
 from .af_time import SystemTimeSource
 from .af_spec import SpecError, compile_spec, graph_to_raw, render_spec
 from .af_store import DEFAULT_STORE_ROOT, GraphStore, diff_graphs
@@ -266,6 +267,16 @@ def _replay(runtime: Runtime, events: list[dict[str, Any]]) -> None:
             if "from" in item and "old_state" not in payload:
                 payload["old_state"] = item["from"]
             new_state = str(item.get("state", item.get("to", "")))
+            # AF-849：先抓前值再改状态（`_mirror_state` 会覆盖状态，抓晚了就只剩新值）。
+            provider = getattr(runtime, "states", None)
+            if (
+                "previous_state" not in payload
+                and "old_state" not in payload
+                and provider is not None
+            ):
+                previous = peek_state(provider, item["entity_id"])
+                if previous is not None:
+                    payload["previous_state"] = previous
             _mirror_state(runtime, item["entity_id"], new_state)
             runtime.emit(
                 item["entity_id"],

@@ -44,6 +44,7 @@ from .models import (
     is_supported_ir_version,
     load_automation,
     normalize_weekdays,
+    threshold_shape_error,
     load_graph,
     validate_automation,
 )
@@ -75,6 +76,7 @@ __all__ = [
     "Node",
     "Trigger",
     "normalize_weekdays",
+    "threshold_shape_error",
     "VarDecl",
     "AskSpec",
     "AskAnswer",

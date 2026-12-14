@@ -512,7 +512,8 @@ class EvoPolicy:
 
 # 真 IR 形态重排（F13①）：把 automation_ir 的 trigger/do 轻量形态
 # 对齐 ir.schema.json v0.3.0 的 nodes/edges 文档。
-_TRIGGER_FIELDS = ("type", "entity_id", "from", "to", "event", "at", "op", "offset", "sources")
+_TRIGGER_FIELDS = ("type", "entity_id", "from", "to", "event", "at", "op", "offset", "sources",
+                   "above", "below")
 
 
 def _clean_node_id(raw: str, fallback: str) -> str:

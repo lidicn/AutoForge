@@ -103,7 +103,15 @@ def _scan_trigger(path: str, when: Any, catalog: Any, rep: ClarifyReport) -> Non
             _scan_trigger(f"{path}.sources[{i}]", c, catalog, rep)
         return
     _scan_entity(f"{path}.entity", when.get("entity", ""), catalog, rep)
-    if t_type == "state" and "to" not in when and "from" not in when:
+    # AF-849：阈值边界（above/below）本身就是"说清了的"目标条件 ⇒ ⛔ 别再追问 to/from，
+    # 否则「功率 > 100 就切插座」会被当成缺口打回来（正确形状被判成没说清）。
+    if (
+        t_type == "state"
+        and "to" not in when
+        and "from" not in when
+        and "above" not in when
+        and "below" not in when
+    ):
         rep.slots.append(Slot(f"{path}.to", "cond_type_implied",
                               "state 触发缺 to/from，目标状态未说清"))
 

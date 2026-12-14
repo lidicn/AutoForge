@@ -119,11 +119,13 @@ def test_t2b_dry_run_stub_has_no_duration():
 #: 键＝`相对路径:行`，值＝设计意图。新增一条 ⇒ 先确认它不是真机路径，再补进来。
 SIM_ONLY_CALLS = {
     "src/autoforge/af_vhass/harness.py:165": "pytest HA harness（仿真底座）",
-    "src/autoforge/af_cli.py:353": "forge run 的 FakeHA 仿真腿",
-    "src/autoforge/af_cli.py:1342": "草稿/预览仿真腿",
-    "src/autoforge/af_service.py:2061": "simulate_track 的 hifi 轨",
-    "src/autoforge/af_service.py:2064": "simulate_track 的 fake 轨",
-    "src/autoforge/af_service.py:2694": "_build_sim_runtime（仿真运行态）",
+    # AF-849（2026-12-14）：af_cli/af_service 各插入若干行（阈值前值捕获 + 事件前值注入）
+    # ⇒ 下面四处行号随批平移，白名单的**成员**一个没增删（同批 pin 纪律）。
+    "src/autoforge/af_cli.py:364": "forge run 的 FakeHA 仿真腿",
+    "src/autoforge/af_cli.py:1353": "草稿/预览仿真腿",
+    "src/autoforge/af_service.py:2067": "simulate_track 的 hifi 轨",
+    "src/autoforge/af_service.py:2070": "simulate_track 的 fake 轨",
+    "src/autoforge/af_service.py:2700": "_build_sim_runtime（仿真运行态）",
 }
 
 

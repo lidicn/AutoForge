@@ -1212,6 +1212,12 @@ class StaticScanner:
             return False
         if getattr(trig, "from_", None) is not None:
             return False
+        # AF-849：数值阈值（above/below）的 `for` 由运行期按"在位"复查（`_still_holds`
+        # 走 `af_threshold.level_holds`）⇒ 只要盯的是具体实体就可复查。
+        # ⛔ 别落回下面的 `to is not None`：阈值的 `to` 恒 None，会把一个**能生效**的
+        # 形状误报成"永远不成立"（假红同样会把人赶离正确用法）。
+        if getattr(trig, "above", None) is not None or getattr(trig, "below", None) is not None:
+            return getattr(trig, "entity_id", None) is not None
         return getattr(trig, "to", None) is not None
 
     # AF-786（2026-11-14）：时长字面量进构建闸——**闸门口径就是运行期的那个解析器本身**。

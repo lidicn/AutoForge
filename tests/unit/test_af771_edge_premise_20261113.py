@@ -508,7 +508,9 @@ def test_n5c_source_pin_premise_is_wired(tmp_path):
     # 用切片钉住这一段，避免"文件里别处有 return None"把断言蒙绿。
     seg = helper.split("if trig.from_ is not None:", 1)
     assert len(seg) == 2, "`from_` 分支必须存在（否则快照求不了旧态会被静默当成成立）"
-    branch = seg[1].split("if trig.to is None:", 1)[0]
+    # AF-849（2026-12-14）：`to is None` 那行多了阈值分支（`and not has_threshold(trig)`），
+    # 锚点去掉冒号只取前缀——钉的仍是「from_ 段到 to 分支之间」这段区域，语义断言一字未松。
+    branch = seg[1].split("if trig.to is None", 1)[0]
     assert "return None" in branch, (
         "`from_` ⇒ 不参与前提。⛔ 返 False 会把 `af_db_ask_test` v4（两个 source 都 to+from）"
         "判成前提恒不成立 ⇒ 永不派发（AF-PM 2026-11-13 打回的 P0）"

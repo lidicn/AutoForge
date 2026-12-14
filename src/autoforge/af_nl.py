@@ -143,6 +143,14 @@ def _trigger_text(trig: Trigger, _depth: int = 0) -> str:
         return f"每天 {trig.at}"
     # state
     entity = trig.entity_id or "?"
+    # AF-849：数值阈值要说人话——⛔ 别落到下面的「发生变化」，那会把「照度低于 20」
+    # 渲染成"任何变化都算"，回读时读不出触发边界的形状。
+    above = getattr(trig, "above", None)
+    below = getattr(trig, "below", None)
+    if above is not None:
+        return f"{entity} 从 ≤{above} 升到 >{above}"
+    if below is not None:
+        return f"{entity} 从 ≥{below} 降到 <{below}"
     if trig.from_ and trig.to:
         text = f"{entity} 从「{trig.from_}」变为「{trig.to}」"
     elif trig.to:

@@ -134,10 +134,24 @@ class InMemoryStateProvider:
         )
 
 
+def peek_state(provider: Any, entity_id: str) -> Any | None:
+    """读**事件前一刻**的状态（供阈值触发取"前值"）；读不到一律 None。
+
+    AF-849：`above`/`below` 的"跨过"判据需要前值与新值两端。实时面由 HA 事件自带
+    `old_state`；仿真/回放面在改状态**之前**调本函数抓一次（顺序错了就抓到新值，
+    等于前值恒等于新值 ⇒ 永不跨过，这是本函数唯一的使用约束）。
+    ⛔ 读不到（未知实体／只读源／异常）返回 None＝"前值未知"＝不跨过（fail-closed），
+    ⛔ 不拿域默认值或 0 兜底——把掉线读成 0 正是阈值触发最危险的失效方向。
+    """
+    try:
+        return provider.snapshot([entity_id]).get(entity_id)
+    except Exception:  # noqa: BLE001 —— 前值只是判定输入，取不到就不跨过
+        return None
+
+
 # ─────────────────────────────────────────────────────────────────────
 # 命名空间解析（IR §3.1）
 # ─────────────────────────────────────────────────────────────────────
-
 ENTITY_NS = "entity"
 VARS_NS = "vars"
 CONTEXT_NS = "context"

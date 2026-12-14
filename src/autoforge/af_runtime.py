@@ -52,7 +52,7 @@ from .af_ir import Graph
 from .af_persist import PersistStore, restore_instance
 from .af_scheduler import Quota, Scheduler
 from .af_fire_recorder import FireRecorder, JsonFireStore
-from .af_state import InMemoryStateProvider, StateProvider
+from .af_state import InMemoryStateProvider, StateProvider, peek_state
 from .af_time import SystemTimeSource, TimeSource, VirtualTimeSource
 from .af_watch_toggle import EnabledOverrideGate
 
@@ -436,7 +436,15 @@ class Runtime:
 
         P1-12：先更新状态源再发布事件——事件到达时状态必须已就绪，
         否则 spawn 实例时 _refresh_snapshot 会因未知实体 raise UnknownEntity。
+
+        AF-849：改状态**之前**抓一次前值塞进 `payload["previous_state"]`（调用方已给
+        `previous_state`/`old_state` 时不动）——数值阈值触发的"跨过"判据要它。
+        ⛔ 顺序不能反：反了抓到的就是新值，跨过永不成立（仿真面会因此"跑过了其实空跑"）。
         """
+        if "previous_state" not in payload and "old_state" not in payload:
+            previous = peek_state(self.states, entity_id)
+            if previous is not None:
+                payload = {**payload, "previous_state": previous}
         if hasattr(self.states, "set_state"):
             self.states.set_state(entity_id, state)
         return self.publish(BusEvent.of(entity_id, state, source=source, last_changed=last_changed, **payload))

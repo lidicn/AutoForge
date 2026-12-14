@@ -59,7 +59,7 @@ from .af_scene_kit import (
 )
 from .af_spec import SpecError, compile_spec, graph_to_raw, render_spec
 from .af_store import DEFAULT_STORE_ROOT, GraphStore, _bundle_checksum, diff_graphs
-from .af_state import UnknownEntity
+from .af_state import UnknownEntity, peek_state
 from .af_time import SystemTimeSource, VirtualTimeSource
 from .af_undo import UndoStore, deploy_id as new_deploy_id
 from .af_vhass import FakeHAAdapter, seed_from_graph
@@ -1953,6 +1953,12 @@ def _replay(runtime: Runtime, states: Any, events: Sequence[Mapping[str, Any]]) 
             }
             if "from" in item and "old_state" not in payload:
                 payload["old_state"] = item["from"]
+            # AF-849：本函数**先** `states.set` 再 emit ⇒ `Runtime.emit` 那时抓前值只能抓到
+            # 新值。所以在这里、改状态之前先抓一次（仍未给 old_state 时填 previous_state）。
+            if "previous_state" not in payload and "old_state" not in payload:
+                previous = peek_state(states, str(entity_id))
+                if previous is not None:
+                    payload["previous_state"] = previous
             states.set(str(entity_id), new_state)
             runtime.emit(
                 str(entity_id),

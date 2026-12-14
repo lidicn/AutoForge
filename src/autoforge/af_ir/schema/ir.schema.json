@@ -252,6 +252,14 @@
         },
         "offset": { "type": "string" },
         "at": { "type": "string" },
+        "above": {
+          "description": "AF-849：数值上边界（仅 state 触发，与 to/from 互斥）。状态从 ≤above 侧跨到 >above 侧时触发；严格大于，=above 不触发；非数值状态一律不触发",
+          "type": "number"
+        },
+        "below": {
+          "description": "AF-849：数值下边界（仅 state 触发，与 to/from 互斥）。状态从 ≥below 侧跨到 <below 侧时触发；严格小于，=below 不触发；非数值状态一律不触发",
+          "type": "number"
+        },
         "weekdays": {
           "description": "AF-847：仅 time 触发消费。0=周一 … 6=周日（与 Python date.weekday() 同义）；缺省/空数组＝全周（每天）",
           "type": "array",
@@ -295,6 +303,21 @@
         {
           "if": { "properties": { "type": { "const": "event" } }, "required": ["type"] },
           "then": { "required": ["event"] }
+        },
+        {
+          "if": { "anyOf": [{ "required": ["above"] }, { "required": ["below"] }] },
+          "then": {
+            "properties": {
+              "type": { "const": "state" },
+              "above": { "not": { "type": "boolean" } },
+              "below": { "not": { "type": "boolean" } }
+            },
+            "allOf": [
+              { "not": { "required": ["to"] } },
+              { "not": { "required": ["from"] } },
+              { "not": { "required": ["above", "below"] } }
+            ]
+          }
         }
       ]
     },

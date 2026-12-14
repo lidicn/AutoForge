@@ -333,14 +333,29 @@ def parse_ha_event(event_type: str, data_str: str, sse_id: str = "") -> BusEvent
     context_user_id = ""
     if isinstance(context, dict):
         context_user_id = str(context.get("user_id") or "")
+    # AF-849（2026-12-14）：把 HA 事件自带的 `old_state.state` 带进 payload，键名用
+    # `previous_state`（数值阈值 above/below 的"跨过"判据要它）。
+    # 为什么另开一个键、不复用 `old_state`：`old_state` 同时是 `trigger.from` 的判据，
+    # 给它补值会**顺手改变 `from` 在实时面的行为**（那条语义有自己的收紧/放宽账，
+    # ⛔ 不属于本卡）。所以这里只做加法：阈值读 `previous_state`，`from` 读 `old_state`。
+    # HA 首个事件没有 `old_state`（首次上报）⇒ 不带该键 ⇒ 前值未知 ⇒ 不跨过（fail-closed）。
+    old_state_obj = data.get("old_state")
+    old_state_value = (
+        old_state_obj.get("state") if isinstance(old_state_obj, Mapping) else None
+    )
+    extra: dict[str, Any] = {
+        "attributes": new_state.get("attributes", {}) or {},
+        "context_user_id": context_user_id,
+    }
+    if old_state_value is not None:
+        extra["previous_state"] = str(old_state_value)
     return BusEvent.of(
         entity_id,
         str(state),
         ha_event_id=sse_id,
         source="ha",
         last_changed=new_state.get("last_changed"),
-        attributes=new_state.get("attributes", {}) or {},
-        context_user_id=context_user_id,
+        **extra,
     )
 
 
