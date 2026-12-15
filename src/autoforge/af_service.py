@@ -834,7 +834,11 @@ def _ensure_watcher(store: GraphStore, *, enabled: bool):
     try:
         # 凭据语义：enable_by_tag 启用路径的 `_auth_code_check` 在先——同一动作链上
         # 码已收过一次，对账拉监听不另收。（四路径清单见 DCD 裁定 20261031 §2.2。）
-        res = _start_watch_impl(ir=merged, store_root=root, dry_live=False)
+        # AF-858（2026-12-16）：enable 对账拉起与 serve 重启恢复同属「无人值守免码」族
+        # （凭据在 enable 一跳已收，DCD 20261031 §2.2 口径；恢复支判定复用
+        # `_watch_targets_deployed` 的恢复场景，⛔ 不另造第二份判定）。归档名≠id 的
+        # 归档在这里同样会撞第五面要码 exit（AF-857 同族缺口）。
+        res = _start_watch_impl(ir=merged, store_root=root, dry_live=False, restore_context=True)
     except ServiceError:
         # ⛔ 原样上抛。`READONLY_DEGRADED:` 那一族靠**异常文案前缀**让 DB 判读
         #（裁定 20261004 §一 1 A，判据 test_serve_lease_single_writer 钉着）；

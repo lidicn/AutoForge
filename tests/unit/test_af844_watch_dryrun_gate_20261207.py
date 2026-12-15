@@ -124,6 +124,8 @@ SIM_ONLY_CALLS = {
     "src/autoforge/af_cli.py:364": "forge run 的 FakeHA 仿真腿",
     # AF-855（2026-12-15）：af_cli 增免码判据（approve 上下文），af_service 增 env 通道
     # ⇒ 下面三处行号随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
+    # AF-858（2026-12-16）：af_service _ensure_watcher 增恢复旗注释 4 行 ⇒ service 三处
+    # 行号再随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
     # AF-857（2026-12-16）：af_cli 增恢复场景免码支（docstring+映射约 41 行）⇒ 下面
     # 一处行号随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
     "src/autoforge/af_cli.py:1429": "metrics 快照仿真腿（本地 build runtime 聚合面）",
@@ -131,9 +133,9 @@ SIM_ONLY_CALLS = {
     # 白名单**成员**一个没增删（同批 pin 纪律）。
     # AF-856（2026-12-15）：af_service 接 render_summary ⇒ 三处行号随批平移，
     # 白名单**成员**一个没增删（同批 pin 纪律）。
-    "src/autoforge/af_service.py:2252": "simulate_track 的 hifi 轨",
-    "src/autoforge/af_service.py:2255": "simulate_track 的 fake 轨",
-    "src/autoforge/af_service.py:2885": "_build_sim_runtime（仿真运行态）",
+    "src/autoforge/af_service.py:2256": "simulate_track 的 hifi 轨",
+    "src/autoforge/af_service.py:2259": "simulate_track 的 fake 轨",
+    "src/autoforge/af_service.py:2889": "_build_sim_runtime（仿真运行态）",
 }
 
 

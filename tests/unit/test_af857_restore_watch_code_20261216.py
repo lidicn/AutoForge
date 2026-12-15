@@ -229,3 +229,30 @@ def test_r6_reason_names_dc_semantics(store_with_renamed_archives, monkeypatch):
     monkeypatch.setenv("AUTOFORGE_RESTORE_WATCH", "1")
     ok, why = _watch_targets_deployed(st, merged)
     assert "DCD 20261031 §2.2" in why
+
+
+# ── AF-858（W60）：enable 对账拉起（_ensure_watcher）同族补旗 ───────────────
+
+
+def test_e1_ensure_watcher_passes_restore_context():
+    """enable 对账拉起与恢复路径同族：必须传 restore_context=True（复用同一条判定）。"""
+    src = inspect.getsource(svc._ensure_watcher)
+    assert "restore_context=True" in src
+
+
+def test_e1b_ensure_watcher_no_second_gate_logic():
+    """⛔ 不另造第二套判定：_ensure_watcher 里不得出现 env 旗名或映射逻辑——
+    判定只活在一处（_watch_targets_deployed）。"""
+    src = inspect.getsource(svc._ensure_watcher)
+    assert "AUTOFORGE_RESTORE_WATCH" not in src
+    assert "id_map" not in src
+
+
+def test_e1c_restore_gate_covers_renamed_archive_end_to_end(store_with_renamed_archives, monkeypatch):
+    """端到端形状：enable 对账合并 IR（含「回家场景」）在恢复支下免码——
+    与 serve 恢复走同一支（复用判定，行为一致）。"""
+    st, merged = store_with_renamed_archives
+    monkeypatch.setenv("AUTOFORGE_RESTORE_WATCH", "1")
+    ok, why = _watch_targets_deployed(st, merged)
+    assert ok is True
+    assert "回家场景" in why
