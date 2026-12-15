@@ -20,7 +20,7 @@ from .af_ir import Automation, Graph, Node, Trigger, check_expr_depth, check_tri
 from .af_irreversible import nl_runtime_note
 from .af_time import format_duration, parse_duration
 
-__all__ = ["NLResult", "render_automation", "render_graph"]
+__all__ = ["NLResult", "render_automation", "render_graph", "render_summary"]
 
 # 动作 → 中文动词（domain.service 级）
 _ACTION_VERBS: dict[str, str] = {
@@ -547,3 +547,110 @@ def render_graph(graph: Graph) -> NLResult:
         missing |= {f"{auto.id}:{n}" for n in result.missing}
         warnings += result.warnings
     return NLResult(text="\n\n".join(chunks), covered=covered, missing=missing, warnings=warnings)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# AF-856：列表卡片摘要（mimo 预演效果）——⛔ 不动 render_graph 的 watch.log 口径
+# ─────────────────────────────────────────────────────────────────────
+
+#: 摘要里最多跟几步动作（卡面：两三行内；触发一行＋动作至多两步）
+_SUMMARY_MAX_STEPS = 2
+
+
+def _replace_entity_ids(text: str, names: Mapping[str, str]) -> str:
+    """把 text 里的 entity_id 换成 friendly_name；**查不到的原样保留**（⛔ 不编名字）。
+
+    长键优先替换：`light.kitchen_ceiling` 与 `light.kitchen` 同时在册时，
+    短键先换会把长键撕成两半（前缀碰撞）。"""
+    for eid in sorted(names, key=len, reverse=True):
+        name = str(names.get(eid) or "").strip()
+        if name and name != eid and eid in text:
+            text = text.replace(eid, name)
+    return text
+
+
+def render_summary(graph: Graph, display_names: Mapping[str, str] | None = None) -> str:
+    """AF-856（2026-12-15）：mimo 列表卡片「预演效果」的**结构化摘要**——两三行内。
+
+    与 `render_graph`（watch.log 诊断面）分工：那面要**完整语义**（含超时兜底、失败分支、
+    循环保护全展开），本面只给用户一眼能读完的「条件 → 动作」主干：
+
+    - 触发条件一行（沿用 `_trigger_text` 的口径，比较词用「高于/低于/变为」）；
+    - 沿主链（then/yes 边）跟到头，动作一句话一条；`ask` 的问句与 `pass.announce`
+      的播报**引号原样保留**（用户最关心说什么）；`ask.timeout` 给「Ns 内等回答」；
+    - ⛔ 超时/失败兜底分支不进摘要（详情看 `render_graph` 全文）；
+    - 设备名用 catalog 的 friendly_name（`display_names`），查不到的实体**原样显示
+      entity_id**——查不到 ≠ 没名字，编一个比长串更害人。
+
+    确定性同 `render_graph`：同图必得同文（可 diff、可签核）。
+    """
+    names = dict(display_names or {})
+    lines: list[str] = []
+    for auto in graph:
+        lines.append(_auto_summary(auto, names))
+    return "\n".join(lines)
+
+
+def _auto_summary(auto: Automation, names: Mapping[str, str]) -> str:
+    entry = next((n for n in auto.entry_nodes() if n.kind == "on"), None)
+    if entry is None:
+        # 没有 on 入口（纯 group/异常形状）：如实一行，不猜语义
+        return _replace_entity_ids(f"【{auto.name}】（无 on 入口，详见详情页）", names)
+    trig = entry.trigger
+    cond = _trigger_text(trig) if trig else "（无触发源）"
+    if cond.startswith("当 "):
+        cond = cond[2:]
+    cond = cond.rstrip("：")
+    # AF-856：阈值边界的方向词收敛成「高于/低于」（出资人口径：比较词一眼可读）。
+    # AF-849 渲染器的「从 ≥X 升到 >X」是签核口径（两个边界都看得见），摘要面收敛。
+    cond = re.sub(r"从 ≤([^ ]+) 升到 >\1", r"高于 \1", cond)
+    cond = re.sub(r"从 ≥([^ ]+) 降到 <\1", r"低于 \1", cond)
+
+    steps: list[str] = []
+    node: Node | None = entry
+    hops = 0
+    while node is not None and hops < 8 and len(steps) < _SUMMARY_MAX_STEPS:
+        nxt: Node | None = None
+        for edge in _sorted_outgoing(auto, node.id):
+            if edge.kind in ("then", "yes"):
+                nxt = auto.nodes.get(edge.to)
+                break
+        if nxt is None:
+            break
+        hops += 1
+        if nxt.kind == "do":
+            steps.append(_action_text(nxt))
+            node = nxt
+            continue
+        if nxt.kind == "ask":
+            q = f"问“{nxt.prompt}”"
+            if nxt.timeout:
+                q += f"（{_duration_text(nxt.timeout)} 内等回答）"
+            steps.append(q)
+            node = None
+            break
+        if nxt.kind == "pass":
+            announce = str(nxt.raw.get("announce") or "").strip()
+            if announce:
+                steps.append(f"播“{announce}”")
+            node = None
+            break
+        if nxt.kind == "wait":
+            steps.append(f"等 {_duration_text(nxt.duration)}")
+            node = nxt
+            continue
+        if nxt.kind == "if":
+            steps.append(f"检查 {_expr_text(nxt.expr)}")
+            node = nxt
+            continue
+        if nxt.kind == "set":
+            steps.append(f"记 {nxt.var}")
+            node = nxt
+            continue
+        # group/未知节点：摘要面不展开（详情页可看），就此打住
+        node = None
+        break
+
+    body = " → ".join(steps) if steps else "（无动作步骤，详见详情页）"
+    line = f"{cond} → {body}"
+    return _replace_entity_ids(line, names)

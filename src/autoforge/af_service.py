@@ -36,7 +36,7 @@ from .af_executor import classify_answer
 from .af_flock import FileLock, serve_lock_path
 from .af_fault import FAULT_META, FOUR_FAILURES, FaultKind
 from .af_ir import Graph, IRValidationError, load_graph
-from .af_nl import render_graph
+from .af_nl import render_graph, render_summary
 from .af_ownership import (
     DenyKind,
     Subject,
@@ -1113,7 +1113,10 @@ def automation_card(
     # 空归档（automations 为空）按"未启用"呈现：没有一条规则在跑，这是真值而不是缺省。
     enabled = bool(autos) and all(auto.enabled for auto in autos)
     if graph is not None:
-        preview = render_graph(graph).text
+        # AF-856（2026-12-15，出资人）：列表卡「预演效果」改**结构化摘要**（两三行内、
+        # 设备名只用 friendly_name、问句/播报引号原样、超时兜底不进摘要）——全量 NL 渲染
+        # 是 watch.log 的诊断面口径，⛔ 那边不动（render_graph 原样保留给 watch/日志）。
+        preview = render_summary(graph, names)
     else:
         preview = f"⚠ 归档无法解析（IR 校验失败）：{ir_error[:200]}"
 

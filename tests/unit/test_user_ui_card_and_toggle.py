@@ -24,7 +24,7 @@ from autoforge import af_service as svc
 from autoforge.af_api import build_app
 from autoforge.af_catalog import DeviceCatalog
 from autoforge.af_ir import load_graph
-from autoforge.af_nl import render_graph
+from autoforge.af_nl import render_graph, render_summary
 from autoforge.af_store import GraphStore
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -132,13 +132,25 @@ def test_card_falls_back_to_entity_id_when_catalog_is_empty(tmp_path):
     assert {d["friendly_name"] for d in card["devices"]} == {TRIGGER, TARGET}
 
 
-def test_card_preview_nl_is_the_same_render_as_the_graph_endpoint(tmp_path):
-    """预演效果与 `GET /api/graphs/{name}` 的 `nl` 同源（同一个 `render_graph`），端点不另抄一份。"""
+def test_card_preview_nl_is_structured_summary_with_friendly_names(tmp_path):
+    """AF-856（2026-12-15，出资人）：预演效果改**结构化摘要**——设备名用 friendly_name、
+    ⛔ 不出现 entity_id 英文长串；全量 NL 渲染仍是 `GET /api/graphs/{name}` 的 `nl`
+    （watch.log 诊断面口径不动），列表卡不再塞流水账。"""
+    _seed_catalog(tmp_path)
     store = _store(tmp_path)
     card = svc.automation_card(store, NAME, store.load_record(NAME), [], {})
-    expected = render_graph(load_graph(CARD_IR)).text
+    expected = render_summary(load_graph(CARD_IR), {
+        TRIGGER: "书房墙壁开关 书房射灯 开关",
+        TARGET: "米家智能显示器挂灯1S 灯",
+    })
     assert card["preview_nl"] == expected
-    assert expected.strip() and NAME in expected
+    assert "书房墙壁开关 书房射灯 开关" in card["preview_nl"], card["preview_nl"]
+    assert "米家智能显示器挂灯1S 灯" in card["preview_nl"]
+    assert TRIGGER not in card["preview_nl"] and TARGET not in card["preview_nl"], (
+        "⛔ 列表卡不许出现 entity_id 英文长串"
+    )
+    # 行数受控（卡面：两三行内）
+    assert len([l for l in card["preview_nl"].splitlines() if l.strip()]) <= 3
 
 
 @pytest.mark.parametrize(

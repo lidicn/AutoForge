@@ -127,9 +127,11 @@ SIM_ONLY_CALLS = {
     "src/autoforge/af_cli.py:1388": "草稿/预览仿真腿",
     # AF-851（2026-12-14）：af_service 插了回滚/冲突门/去重若干行 ⇒ 三处行号随批平移，
     # 白名单**成员**一个没增删（同批 pin 纪律）。
-    "src/autoforge/af_service.py:2249": "simulate_track 的 hifi 轨",
-    "src/autoforge/af_service.py:2252": "simulate_track 的 fake 轨",
-    "src/autoforge/af_service.py:2882": "_build_sim_runtime（仿真运行态）",
+    # AF-856（2026-12-15）：af_service 接 render_summary ⇒ 三处行号随批平移，
+    # 白名单**成员**一个没增删（同批 pin 纪律）。
+    "src/autoforge/af_service.py:2252": "simulate_track 的 hifi 轨",
+    "src/autoforge/af_service.py:2255": "simulate_track 的 fake 轨",
+    "src/autoforge/af_service.py:2885": "_build_sim_runtime（仿真运行态）",
 }
 
 
