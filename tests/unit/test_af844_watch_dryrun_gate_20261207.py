@@ -124,7 +124,9 @@ SIM_ONLY_CALLS = {
     "src/autoforge/af_cli.py:364": "forge run 的 FakeHA 仿真腿",
     # AF-855（2026-12-15）：af_cli 增免码判据（approve 上下文），af_service 增 env 通道
     # ⇒ 下面三处行号随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
-    "src/autoforge/af_cli.py:1388": "草稿/预览仿真腿",
+    # AF-857（2026-12-16）：af_cli 增恢复场景免码支（docstring+映射约 41 行）⇒ 下面
+    # 一处行号随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
+    "src/autoforge/af_cli.py:1429": "metrics 快照仿真腿（本地 build runtime 聚合面）",
     # AF-851（2026-12-14）：af_service 插了回滚/冲突门/去重若干行 ⇒ 三处行号随批平移，
     # 白名单**成员**一个没增删（同批 pin 纪律）。
     # AF-856（2026-12-15）：af_service 接 render_summary ⇒ 三处行号随批平移，

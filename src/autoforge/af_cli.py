@@ -594,9 +594,19 @@ def _watch_targets_deployed(store: Any, graph: Any, *, approved_name: str = "") 
        按 id 逐条判 ⇒ 新图永远不在 store ⇒ 整个 watch 走要码族 ⇒ 子进程 exit ⇒
        「批准一条新自动化、不等码、不重启、直接生效」那条路必死。
        ⛔ 名字不在 store ⇒ 仍 False（approve 之后 save 失败/回滚的那一档不该被免码放行）。
-    2. **其余场景**（容器开机自起 / 手工 watch）：维持 DCD 原口径——file 里 automation id
-       **逐条**查 store 已归档，任一缺失即要码（⛔ 不许"任一命中即免码"，那等于给部分
-       未部署的动作放行）。store 打不开 / 归档查不到一律 False（fail-closed）。
+    2. **恢复场景**（AF-857：`AUTOFORGE_RESTORE_WATCH=1`，由 serve 启动恢复路径经 env
+       注入，⛔ 不上命令行）：file 里 automation id **逐条**在 store 有已 approve 归档即免码。
+       归档名表不新增数据面——就扫 store 现有归档目录（`history()`/`names()`）逐份载入
+       graph 建 id → 归档名映射；归档名 ≠ automation id 的形状（现场：`homecoming` 存
+       「回家场景」）由这条映射兜住。带 `archived` 标签的归档不进映射（⛔ 已归档件不算
+       已部署）。无人值守免码的正当性来自 DCD 裁定 20261031 §2.2「serve 重启自动恢复
+       特例」——与 `_restore_watch_after_restart` 的免码是同一条授权语义，此前只补了
+       approve 场景、恢复场景漏接（现场：12-16 v1.30.36 部署重启后恢复 ok=False，
+       watch.log `[监听启动被拒]`）。
+       ⛔ id 查不到映射（归档被删/被隔离/坏记录）⇒ 仍要码（fail-closed）。
+    3. **其余场景**（手工 watch）：维持 DCD 原口径——file 里 automation id **逐条**查
+       store 已归档，任一缺失即要码（⛔ 不许"任一命中即免码"，那等于给部分未部署的
+       动作放行）。store 打不开 / 归档查不到一律 False（fail-closed）。
     """
     try:
         auto_ids = {a.id for a in graph}
@@ -613,6 +623,37 @@ def _watch_targets_deployed(store: Any, graph: Any, *, approved_name: str = "") 
                     "（owner 的授权动作，码效已随 approve 收讫）"
                 )
             return False, f"本次批准的归档 {approved_name!r} 不在 store（approve 可能已被回滚）"
+        restore_mode = os.environ.get("AUTOFORGE_RESTORE_WATCH", "").strip() == "1"
+        if restore_mode:
+            # AF-857：恢复场景按「store 归档目录扫描」建 id → 归档名映射再逐条判——
+            # 归档名 ≠ automation id 的形状在这里被兜住；archived 标签与读不出的归档
+            # 不进映射（⛔ 已归档/坏记录不算已部署），id 查不到 ⇒ 要码（fail-closed）。
+            archived_names = {
+                n for n, ts in (store.all_tags() or {}).items() if "archived" in (ts or [])
+            }
+            id_map: dict[str, str] = {}
+            for archive in store.names():
+                if archive in archived_names:
+                    continue
+                try:
+                    _g = store.load(archive)
+                except Exception:
+                    continue  # 坏记录/读不出 ⇒ 不算已部署（fail-closed）
+                for _a in getattr(_g, "automations", []) or []:
+                    _aid = str(getattr(_a, "raw", {}).get("id") or "")
+                    if _aid and _aid not in id_map:
+                        id_map[_aid] = archive
+            missing = sorted(a for a in auto_ids if a not in id_map)
+            if missing:
+                return False, (
+                    f"恢复场景：自动化 id {missing!r} 在 store 无活的已 approve 归档"
+                    "（归档可能被删/被隔离/带 archived 标签）⇒ 仍要码（fail-closed）"
+                )
+            return True, (
+                f"AF-857 恢复场景（DCD 20261031 §2.2 无人值守恢复特例）：全部 "
+                f"{len(auto_ids)} 条 id 在 store 有已 approve 归档"
+                f"（{sorted(id_map[a] for a in auto_ids)}）"
+            )
         for aid in auto_ids:
             try:
                 store.load(aid)
@@ -732,7 +773,7 @@ def watch(
         if deployed:
             typer.echo(
                 "· 第五面免码（DCD 20261031 §2.1"
-                + ("＋AF-855 approve 场景）：" + _why if _approved else "）：watch 对象均已部署（store 有已 approve 归档）")
+                + ("＋AF-855 approve 场景）：" + _why if _approved else "）：" + _why)
             )
         else:
             try:

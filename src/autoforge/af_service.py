@@ -6074,7 +6074,7 @@ def _restore_watch_after_restart(ir: dict, store_root: str) -> dict[str, Any]:
     免码的正当性来自"无人值守"，与 dry-live 的免码（不动设备）是两种理由，⛔ 混写。
     函数层与公开 start_watch 分开，防参数漏传重开旁门。
     """
-    return _start_watch_impl(ir, store_root=store_root, dry_live=False)
+    return _start_watch_impl(ir, store_root=store_root, dry_live=False, restore_context=True)
 
 
 #: AF-845 停旧失败（两源都核验不上）时的具名码——approve/watch 响应带出去，⛔ 静默跳过。
@@ -6118,7 +6118,8 @@ def _stop_verified_pid(pid_file: Path, holder: Mapping[str, Any]) -> "tuple[int 
 
 
 def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = True,
-                      approved_name: str | None = None) -> dict[str, Any]:
+                      approved_name: str | None = None,
+                      *, restore_context: bool = False) -> dict[str, Any]:
     """`start_watch` 的实现体（两条路径共用；闸在公开入口与自动恢复各自的包装层）。
 
     20261012 审计席确证的两格磁盘卫生（本批收）：
@@ -6134,6 +6135,10 @@ def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = 
     AF-855（2026-12-15）：`approved_name`＝本次 approve 的**归档名**（仅 approve 链路传入）。
     传入时经 env `AUTOFORGE_APPROVED_NAME` 安全带给 `forge watch` 子进程（⛔ 不上命令行，
     docker inspect 看不见；语义见 `_watch_targets_deployed`）。
+    AF-857（2026-12-16）：`restore_context=True`（仅 serve 启动恢复路径传入）——经 env
+    `AUTOFORGE_RESTORE_WATCH=1` 把「无人值守恢复特例」（DCD 20261031 §2.2）带给子进程的
+    第五面判定：子进程按 store 归档目录扫描逐条判（语义见 `_watch_targets_deployed`），
+    ⛔ 不上命令行。公开 start_watch / approve / enable 对账路径都不传这个旗。
     """
     import subprocess
     import tempfile
@@ -6263,6 +6268,9 @@ def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = 
     # 就是 owner 的授权动作，owner 批准的新图天然有码效，审计有 approve_pending_applied 留痕）。
     if approved_name:
         child_env["AUTOFORGE_APPROVED_NAME"] = str(approved_name)
+    # AF-857：恢复场景旗（⛔ 不上命令行）；仅 `_restore_watch_after_restart` 传 True。
+    if restore_context:
+        child_env["AUTOFORGE_RESTORE_WATCH"] = "1"
     # 日志句柄在**父进程侧**必须关掉（审计 BUG-14）：`Popen` 已经把 fd 复制给子进程，父进程再
     # 持着一份只会让 Windows 上的 watch.log 无法轮转/删除，而 `Popen` 抛错的异常路径原来连
     # 引用计数回收都走不到。
