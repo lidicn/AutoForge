@@ -28,12 +28,12 @@ def _graph(aid: str = "auto_book") -> Graph:
 def test_deployed_object_passes_free_code_gate(tmp_path):
     store = GraphStore(str(tmp_path / "s"))
     store.save(_graph("auto_book"), "auto_book")
-    assert _watch_targets_deployed(store, _graph("auto_book")) is True
+    assert _watch_targets_deployed(store, _graph("auto_book"))[0] is True
 
 
 def test_undeployed_object_fails_gate(tmp_path):
     store = GraphStore(str(tmp_path / "s"))
-    assert _watch_targets_deployed(store, _graph("auto_book")) is False
+    assert _watch_targets_deployed(store, _graph("auto_book"))[0] is False
 
 
 def test_partial_match_fails_gate(tmp_path):
@@ -58,12 +58,12 @@ def test_partial_match_fails_gate(tmp_path):
         ],
         "edges": [{"from": "a1", "to": "d1", "kind": "then"}],
     }), extra])
-    assert _watch_targets_deployed(store, g) is False
+    assert _watch_targets_deployed(store, g)[0] is False
 
 
 def test_empty_graph_fails_gate(tmp_path):
     store = GraphStore(str(tmp_path / "s"))
-    assert _watch_targets_deployed(store, Graph([])) is False
+    assert _watch_targets_deployed(store, Graph([]))[0] is False
 
 
 def test_broken_store_fails_closed(tmp_path):
@@ -72,4 +72,4 @@ def test_broken_store_fails_closed(tmp_path):
         def load(self, name):
             raise RuntimeError("disk gone")
 
-    assert _watch_targets_deployed(Boom(), _graph("auto_book")) is False
+    assert _watch_targets_deployed(Boom(), _graph("auto_book"))[0] is False

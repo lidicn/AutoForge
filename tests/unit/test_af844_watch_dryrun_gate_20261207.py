@@ -122,12 +122,14 @@ SIM_ONLY_CALLS = {
     # AF-849（2026-12-14）：af_cli/af_service 各插入若干行（阈值前值捕获 + 事件前值注入）
     # ⇒ 下面四处行号随批平移，白名单的**成员**一个没增删（同批 pin 纪律）。
     "src/autoforge/af_cli.py:364": "forge run 的 FakeHA 仿真腿",
-    "src/autoforge/af_cli.py:1353": "草稿/预览仿真腿",
+    # AF-855（2026-12-15）：af_cli 增免码判据（approve 上下文），af_service 增 env 通道
+    # ⇒ 下面三处行号随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
+    "src/autoforge/af_cli.py:1388": "草稿/预览仿真腿",
     # AF-851（2026-12-14）：af_service 插了回滚/冲突门/去重若干行 ⇒ 三处行号随批平移，
     # 白名单**成员**一个没增删（同批 pin 纪律）。
-    "src/autoforge/af_service.py:2246": "simulate_track 的 hifi 轨",
-    "src/autoforge/af_service.py:2249": "simulate_track 的 fake 轨",
-    "src/autoforge/af_service.py:2879": "_build_sim_runtime（仿真运行态）",
+    "src/autoforge/af_service.py:2249": "simulate_track 的 hifi 轨",
+    "src/autoforge/af_service.py:2252": "simulate_track 的 fake 轨",
+    "src/autoforge/af_service.py:2882": "_build_sim_runtime（仿真运行态）",
 }
 
 

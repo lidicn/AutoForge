@@ -581,22 +581,49 @@ def _auth_code_of(cli_value: str) -> str:
     return cli_value or os.environ.get("AUTOFORGE_AUTH_CODE", "")
 
 
-def _watch_targets_deployed(store: Any, graph: Any) -> bool:
-    """第五面免码判据（DCD 20261031 §2.1）：watch 的 IR 在 store 里**全部**已部署。
+def _watch_targets_deployed(store: Any, graph: Any, *, approved_name: str = "") -> tuple[bool, str]:
+    """第五面免码判据（DCD 20261031 §2.1；AF-855 修订 approve 场景）。
 
-    按 graph 里 automation id 集合**逐条**查 store 的已归档（任一缺失即 False——
-    ⛔ 不许"任一命中即免码"，那等于给部分未部署的动作放行）。store 打不开 /
-    归档查不到一律 False（fail-closed：拿不准就走要码路径）。
+    判定分两档，返回 `(免码?, 理由)`：
+
+    1. **approve 场景**（`approved_name` 非空，由 serve 经 env
+       `AUTOFORGE_APPROVED_NAME` 安全传入、⛔ 不上命令行）：本次批准的**归档名**已在
+       store 里（有已 approve 归档）即免码——approve 本身就是 owner 的授权动作，
+       owner 批准的新图天然有码效（审计有 `approve_pending_applied approved_by=…`
+       留痕）。修的是 2026-12-14/15 现场：新图首批准时合并 IR 是「N 条旧＋1 条新」，
+       按 id 逐条判 ⇒ 新图永远不在 store ⇒ 整个 watch 走要码族 ⇒ 子进程 exit ⇒
+       「批准一条新自动化、不等码、不重启、直接生效」那条路必死。
+       ⛔ 名字不在 store ⇒ 仍 False（approve 之后 save 失败/回滚的那一档不该被免码放行）。
+    2. **其余场景**（容器开机自起 / 手工 watch）：维持 DCD 原口径——file 里 automation id
+       **逐条**查 store 已归档，任一缺失即要码（⛔ 不许"任一命中即免码"，那等于给部分
+       未部署的动作放行）。store 打不开 / 归档查不到一律 False（fail-closed）。
     """
     try:
         auto_ids = {a.id for a in graph}
         if not auto_ids:
-            return False
+            return False, "graph 里没有 automation"
+        if approved_name:
+            try:
+                _g = store.load(approved_name)
+            except FileNotFoundError:
+                return False, f"本次批准的归档 {approved_name!r} 不在 store（approve 可能已被回滚）"
+            if _g is not None:
+                return True, (
+                    f"本次批准的归档 {approved_name!r} 已 approve 落库"
+                    "（owner 的授权动作，码效已随 approve 收讫）"
+                )
+            return False, f"本次批准的归档 {approved_name!r} 不在 store（approve 可能已被回滚）"
         for aid in auto_ids:
-            store.load(aid)
-        return True
+            try:
+                store.load(aid)
+            except FileNotFoundError:
+                return False, (
+                    f"自动化 id {aid!r} 尚无已 approve 归档"
+                    "（人工 watch 新文件要走要码路径；approve 链路应带 approve 上下文）"
+                )
+        return True, "watch 对象均已部署（store 有已 approve 归档）"
     except Exception:
-        return False
+        return False, "store 读不出已部署归档（fail-closed）"
 
 
 #: AF-744（2026-11-08）：`forge watch` 关停时等后台写线程退出的预算（秒）。
@@ -693,12 +720,20 @@ def watch(
     # 归档**（按 file 里 automation id 集合**逐条**查，⛔ 不许"任一命中即免码"）；
     # 未满足 ⇒ 走"要码"族（人工 watch 一个未部署文件＝新的一次真机动作）。
     # dry-live 不动设备，本就免码。
+    # AF-855（2026-12-15）：approve 链路把「本次批准的归档名」经 env 传进来——approve 就是
+    # owner 的授权动作，**本次批准的对象**已 approve 即免码（⛔ 不再看整个文件：新图首批准时
+    # 合并 IR 是「N 旧＋1 新」，按 id 逐条判 ⇒ 新图永远不在 store ⇒ 首批准必死，现场四次实证）。
+    # 人工 `forge watch`（env 无该键）维持原口径，闸没拆。
     if not dry_live:
         from .af_service import _auth_code_check, GraphStore as _GS
         _gs = _GS(persist_dir or DEFAULT_STORE_ROOT)
-        deployed = _watch_targets_deployed(_gs, graph)
+        _approved = os.environ.get("AUTOFORGE_APPROVED_NAME", "").strip()
+        deployed, _why = _watch_targets_deployed(_gs, graph, approved_name=_approved)
         if deployed:
-            typer.echo("· 第五面免码（DCD 20261031 §2.1）：watch 对象均已部署（store 有已 approve 归档）")
+            typer.echo(
+                "· 第五面免码（DCD 20261031 §2.1"
+                + ("＋AF-855 approve 场景）：" + _why if _approved else "）：watch 对象均已部署（store 有已 approve 归档）")
+            )
         else:
             try:
                 # AF-714：编排面经 env 注入（AUTOFORGE_AUTH_CODE）；--auth-code 仍是人工启动面回退。

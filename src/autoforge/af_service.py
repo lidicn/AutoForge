@@ -1836,7 +1836,10 @@ def approve_pending(store: GraphStore, op_id: str, reviewer: str = "human") -> d
     try:
         merged = _build_merged_ir(store)
         if merged:
-            watch_res = _start_watch_impl(ir=merged, store_root=str(store.root), dry_live=False)
+            # AF-855：把「本次批准的归档名」传给子进程——owner 批准的动作就是码效，
+            # 新图首批准不用再等码（子进程第五面免码判定据此放行这一个对象）。
+            watch_res = _start_watch_impl(ir=merged, store_root=str(store.root), dry_live=False,
+                                          approved_name=result.get("name"))
             result["watch"] = watch_res
             # AF-845（2026-12-09 实证）：落库成功 ≠ 运行面换新。旧实现把「watch 没起成」
             # 只塞进 `watch` 那一格，界面读 `ok` 仍是成功 ⇒ 用户看到"已批准"、实际跑的还是
@@ -6111,7 +6114,8 @@ def _stop_verified_pid(pid_file: Path, holder: Mapping[str, Any]) -> "tuple[int 
     return None, f"{why}(sidecar_identity_missing_or_unreadable)", "none"
 
 
-def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = True) -> dict[str, Any]:
+def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = True,
+                      approved_name: str | None = None) -> dict[str, Any]:
     """`start_watch` 的实现体（两条路径共用；闸在公开入口与自动恢复各自的包装层）。
 
     20261012 审计席确证的两格磁盘卫生（本批收）：
@@ -6123,6 +6127,10 @@ def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = 
     不起新子进程**，直接回 `ok:false` ＋ `reason=coord_lock_unverified` ＋
     `code=WATCH_STOP_UNVERIFIED`——旧实现会照样起新 watcher，让它撞锁失败后只在 JSON 里
     留一句"协调锁被持有"，而 approve 的调用方/界面根本没渲染那句（静默漂移）。
+
+    AF-855（2026-12-15）：`approved_name`＝本次 approve 的**归档名**（仅 approve 链路传入）。
+    传入时经 env `AUTOFORGE_APPROVED_NAME` 安全带给 `forge watch` 子进程（⛔ 不上命令行，
+    docker inspect 看不见；语义见 `_watch_targets_deployed`）。
     """
     import subprocess
     import tempfile
@@ -6247,6 +6255,11 @@ def _start_watch_impl(ir: dict, store_root: str | None = None, dry_live: bool = 
     if ha_token:
         child_env["HA_LONG_LIVED_TOKEN"] = ha_token
         child_env["AUTOFORGE_HA_TOKEN"] = ha_token
+    # AF-855：approve 链路把「本次批准的归档名」经 env 安全传给子进程（⛔ 不上命令行，
+    # docker inspect 看不见；子进程的第五面免码判定据此放行本次批准的对象——approve 本身
+    # 就是 owner 的授权动作，owner 批准的新图天然有码效，审计有 approve_pending_applied 留痕）。
+    if approved_name:
+        child_env["AUTOFORGE_APPROVED_NAME"] = str(approved_name)
     # 日志句柄在**父进程侧**必须关掉（审计 BUG-14）：`Popen` 已经把 fd 复制给子进程，父进程再
     # 持着一份只会让 Windows 上的 watch.log 无法轮转/删除，而 `Popen` 抛错的异常路径原来连
     # 引用计数回收都走不到。
