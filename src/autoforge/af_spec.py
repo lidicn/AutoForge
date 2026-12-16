@@ -398,7 +398,8 @@ def _parse_node(kind: str, tokens: list[str], lineno: int) -> dict[str, Any]:
         while i < len(tokens):
             tok = tokens[i]
             if tok == "announce":
-                # AF-841：pass 节点的播报文案（模板 `{{vars.…}}` 在运行期插值）
+                # AF-841/859：pass 节点的播报文案（词表 `{{vars.…}}`/`{{entity.…}}`/
+                # `{{days:vars.…}}` 在运行期插值，见 af_interp）
                 i += 1
                 data["announce"] = _str(take("announce 文案"))
             elif tok == "emit":

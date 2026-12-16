@@ -1599,9 +1599,10 @@ class NodeExecutor:
         fallback: str = "",
         surface: str = "prompt",
     ) -> str:
-        """把文案里的 `{{vars.…}}` 渲染成字符串；失败按卡面降级并留 `ASK_INTERP_DEGRADED`。
+        """把文案里的 `{{...}}` 按词表渲染成字符串；失败按卡面降级并留 `ASK_INTERP_DEGRADED`。
 
-        口径（卡面 §一.2）：
+        词表（AF-841 起 `vars.*`，AF-859 扩 `entity.*`/`days:vars.*`，与 build 校验/sim
+        渲染同一实现）：口径（卡面 §一.2）——
 
         - 没有占位符 ⇒ **原样返回**（静态路径零开销，⛔ 不动既有行为）；
         - 渲染成功 ⇒ 用渲染结果；
@@ -1619,6 +1620,21 @@ class NodeExecutor:
         if not af_interp.has_template(text):
             return text
 
+        # AF-859（2026-12-16）：词表扩到 `entity.*`/`days:vars.*`，数据源在这里喂——
+        # - entity.*：状态快照（与 if 求值同一 StateProvider，fail-closed：未知实体
+        #   snapshot 抛 UnknownEntity ⇒ 整段降级；快照源缺失同样降级）；
+        # - days:vars.*：实例时钟（快照读数与天数都用同一份钟，仿真逐次可复现）。
+        refs = af_interp.template_refs(text)
+        entities: dict[str, Any] | None = None
+        if any(r.startswith("entity.") for r in refs):
+            wanted = [r[len("entity."):] for r in refs if r.startswith("entity.")]
+            if self.states is not None:
+                try:
+                    entities = dict(self.states.snapshot(wanted).values)
+                except Exception:  # noqa: BLE001 —— 快照炸了＝取不到，走降级 ⛔ 不穿出
+                    entities = None
+        now = self.clock.now() if any(r.startswith("days:") for r in refs) else None
+
         def _degrade(err: Any) -> str:
             code = str(getattr(err, "code", "") or af_interp.E_INTERP_PARSE)
             detail = str(getattr(err, "message", "") or err)
@@ -1635,7 +1651,9 @@ class NodeExecutor:
             return af_interp.strip_placeholders(text)
 
         try:
-            return af_interp.render_template(text, instance.ctx.vars)
+            return af_interp.render_template(
+                text, instance.ctx.vars, entities=entities, now=now
+            )
         except af_interp.InterpError as err:
             return _degrade(err)
         except Exception as exc:  # noqa: BLE001 —— 插值层意外异常同样只降级，⛔ 不穿出

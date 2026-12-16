@@ -197,6 +197,23 @@ ha.climate.set_temperature / ha.climate.set_hvac_mode
 ha.switch.turn_on / ha.switch.turn_off
 ```
 
+### 播报插值词表（AF-859；ask.prompt 与 announce 共用，形状闭集）
+
+```
+{{vars.<名>[.点路径]}}   实例变量（do 的 result 或 set 写入；persist 变量也行）
+{{entity.<entity_id>}}   实体现值（状态主值，如 sensor.temp 的 26.5）
+{{days:vars.<名>}}       距今整天数（变量须是 ISO 时间戳，如 {"fn":"now"} 写入的）
+{{now}}                  当前时刻（执行器直接换，不占词表位）
+```
+
+- 变量必须在该节点**之前**声明（build 红：`UNDECLARED_VAR`）；`entity.` 只锁形状，
+  实体读不到是运行期降级。
+- **取不到就降级**：缺键/实体不可读/时间戳解析不出 ⇒ 整段回退（announce 抹占位符后念
+  剩余静态文本，ask 走 prompt_fallback），⛔ 不念 `{{...}}` 原文或 `None`（留痕
+  `ASK_INTERP_DEGRADED`）。⛔ 不开 `{{expr:...}}` 自由表达式——要运算写进 `if`。
+
+例：`pass` 节点 `announce "离家 {{days:vars.away_since}} 天了，欢迎回家。室内 {{entity.sensor.temp}} 度，湿度百分之 {{entity.sensor.hum}}。"`
+
 ### 八种边
 
 | kind | 说明 |

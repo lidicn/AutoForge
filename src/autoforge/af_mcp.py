@@ -1879,7 +1879,8 @@ TOOLS: list[tuple[str, str, dict[str, Any], Callable, str | None]] = [
     (
         "af_guide",
         "【指引·起草前必读】返回 AF 自动化起草指引全文（两条起草路：af_draft 意图 JSON 的形状铁律"
-        " + af_compile_spec 的 AF-Spec 行语法，含书房级完整示例、trigger/expr 形态、七种节点、边类型、排错）。"
+        " + af_compile_spec 的 AF-Spec 行语法，含书房级完整示例、trigger/expr 形态、七种节点、"
+        "播报插值词表、边类型、排错）。"
         "不知道 action 怎么写、条件怎么嵌套时先调本工具，⛔ 不要凭猜试语法。"
         "参数：section(str 可选，按小节名过滤，如 \"AF-Spec 语法\"/\"排错\"；不给则回全文)。无鉴权。",
         {"type": "object", "properties": {

@@ -234,9 +234,13 @@ def test_t6c_declared_var_passes_build(tmp_path):
     assert body["ok"] is True, body.get("errors")
 
 
-# ── T7 模板只认 vars 点路径（⛔ 不开表达式）────────────────────────────
+# ── T7 模板只认词表形状（AF-859 起三形状闭集，⛔ 不开表达式）──────────────
 def test_t7_non_var_reference_build_red(tmp_path):
-    ir = _ir(prompt="灯是{{entity.switch.lamp}}", fallback="要打开吗？")
+    # AF-841 原钉 `{{entity.switch.lamp}}` 必红；AF-859（2026-12-16）词表扩为三形状
+    # （vars./entity./days:vars.，ask 与 announce 共用同一套解析器），本条改钉
+    # **词表外**形状必红；entity. 合法腿归 test_af859_announce_interp_20261216.py::test_e4
+    # （实体存在性是运行期事实，build 只锁形状）。
+    ir = _ir(prompt="现在是{{context.trigger_time}}", fallback="要打开吗？")
     body = _build(ir, GraphStore(str(tmp_path)))
     assert body["ok"] is False and "UNDECLARED_VAR" in _codes(body)
 

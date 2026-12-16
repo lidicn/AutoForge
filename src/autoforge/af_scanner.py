@@ -883,9 +883,11 @@ class StaticScanner:
     # AF-841（2026-12-04）：模板插值的**前序声明**闸。
     #
     # 运行期口径（`af_executor._interp_text`）：`ask.prompt`／`pass.announce` 里的
-    # `{{vars.<变量>.<点路径>}}` 只从**实例变量**取值；取不到就降级（`prompt_fallback`
-    # 或抹掉占位符）。降级是安全的，但「模板引用的变量根本没声明」＝这条自动化**必然**
-    # 每次降级——那是写图时的错，⛔ 不该留到运行期才发现。所以 build 期就红。
+    # `{{...}}` 按闭集词表取值（AF-841 `vars.<变量>.<点路径>`；AF-859 扩 `entity.<id>`
+    # 实体现值与 `days:vars.<变量>` 整天数——days 的变量同走前序声明闸，entity 只锁
+    # 形状）；取不到就降级（`prompt_fallback` 或抹掉占位符）。降级是安全的，但
+    # 「模板引用的变量根本没声明」＝这条自动化**必然**每次降级——那是写图时的错，
+    # ⛔ 不该留到运行期才发现。所以 build 期就红。
     #
     # 为什么复用 `UNDECLARED_VAR` 而不是新开一枚码：它判的就是「引用了未声明的实例变量」，
     # 与表达式里的 `vars.x` 是同一件事的两个入口；新开码会把诊断目录再撑一格、而
@@ -926,9 +928,13 @@ class StaticScanner:
             for surface, text in surfaces:
                 for ref in template_refs(text):
                     try:
-                        name, _keys = parse_ref(ref)
+                        kind, name, _keys = parse_ref(ref)
                     except InterpError as exc:
                         _fail(node, surface, f"占位符写法不合法：{exc.message}")
+                        continue
+                    # AF-859：`entity.*` 是开放世界引用（实体存在性是运行期事实，快照
+                    # 不可得 ⇒ 运行期降级），build 只锁形状，⛔ 不做实体存在性红。
+                    if kind == "entity":
                         continue
                     if name not in known:
                         _fail(
