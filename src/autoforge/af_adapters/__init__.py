@@ -16,7 +16,7 @@ from .base import (
 )
 from .af import AF_READ_ACTIONS, AfAdapter
 from .ha import DEFAULT_HA_URL, HAAdapter, HAStateProvider, HATransport
-from .http import HTTPAdapter, guarded_open, host_of
+from .http import HTTPAdapter, guarded_open, host_of, DEFAULT_USER_AGENT, DEFAULT_HTTP_ALLOWED_HOSTS
 from .inbox import InboxAdapter
 from .ma import MaAdapter
 from .mock import MockAdapter
@@ -40,6 +40,8 @@ __all__ = [
     "HATransport",
     "DEFAULT_HA_URL",
     "HTTPAdapter",
+    "DEFAULT_USER_AGENT",
+    "DEFAULT_HTTP_ALLOWED_HOSTS",
     "guarded_open",
     "host_of",
     "MockAdapter",

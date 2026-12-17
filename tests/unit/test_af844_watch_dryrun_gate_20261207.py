@@ -121,21 +121,22 @@ SIM_ONLY_CALLS = {
     "src/autoforge/af_vhass/harness.py:165": "pytest HA harness（仿真底座）",
     # AF-849（2026-12-14）：af_cli/af_service 各插入若干行（阈值前值捕获 + 事件前值注入）
     # ⇒ 下面四处行号随批平移，白名单的**成员**一个没增删（同批 pin 纪律）。
-    "src/autoforge/af_cli.py:364": "forge run 的 FakeHA 仿真腿",
+    "src/autoforge/af_cli.py:371": "forge run 的 FakeHA 仿真腿",
     # AF-855（2026-12-15）：af_cli 增免码判据（approve 上下文），af_service 增 env 通道
     # ⇒ 下面三处行号随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
     # AF-858（2026-12-16）：af_service _ensure_watcher 增恢复旗注释 4 行 ⇒ service 三处
     # 行号再随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
+    # AF-860（2026-12-17）：af_cli/af_service 增 http_allowed_hosts 装配与 UA 词表注释 ⇒ 五处行号再随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
     # AF-857（2026-12-16）：af_cli 增恢复场景免码支（docstring+映射约 41 行）⇒ 下面
     # 一处行号随批平移，白名单**成员**一个没增删（同批 pin 纪律）。
-    "src/autoforge/af_cli.py:1429": "metrics 快照仿真腿（本地 build runtime 聚合面）",
+    "src/autoforge/af_cli.py:1436": "metrics 快照仿真腿（本地 build runtime 聚合面）",
     # AF-851（2026-12-14）：af_service 插了回滚/冲突门/去重若干行 ⇒ 三处行号随批平移，
     # 白名单**成员**一个没增删（同批 pin 纪律）。
     # AF-856（2026-12-15）：af_service 接 render_summary ⇒ 三处行号随批平移，
     # 白名单**成员**一个没增删（同批 pin 纪律）。
-    "src/autoforge/af_service.py:2256": "simulate_track 的 hifi 轨",
-    "src/autoforge/af_service.py:2259": "simulate_track 的 fake 轨",
-    "src/autoforge/af_service.py:2889": "_build_sim_runtime（仿真运行态）",
+    "src/autoforge/af_service.py:2259": "simulate_track 的 hifi 轨",
+    "src/autoforge/af_service.py:2262": "simulate_track 的 fake 轨",
+    "src/autoforge/af_service.py:2892": "_build_sim_runtime（仿真运行态）",
 }
 
 

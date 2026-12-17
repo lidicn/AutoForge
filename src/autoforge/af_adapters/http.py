@@ -18,12 +18,27 @@ import urllib.request
 from .base import CallResult
 
 __all__ = [
-    "HTTPAdapter", "DEFAULT_TRANSPORT_TIMEOUT", "OutboundHostNotAllowed",
+    "HTTPAdapter", "DEFAULT_TRANSPORT_TIMEOUT", "DEFAULT_USER_AGENT",
+    "DEFAULT_HTTP_ALLOWED_HOSTS", "OutboundHostNotAllowed",
     "guarded_open", "host_of",
 ]
 
+#: AF-860（2026-12-17）：运行期缺省出站白名单（`build_runtime` 的 `http_allowed_hosts`
+#: 缺省走这份）。现含 paul.ren 一言库（谚语腿在线源，出资人拍板 2026-12-17）；其它域名
+#: （caiyunapp/jisilu/anysearch 等 NR 外链）白名单评审另批，⛔ 不进这份。
+#: 显式传 `http_allowed_hosts=()` 仍是一律拒绝（fail-closed 不松动）。
+DEFAULT_HTTP_ALLOWED_HOSTS: tuple[str, ...] = ("paul.ren",)
+
 #: 传输层超时（秒）——仅用于 socket，不是业务超时
 DEFAULT_TRANSPORT_TIMEOUT = 5.0
+
+#: AF-860（2026-12-17）：出站 HTTP 默认 User-Agent。`Python-urllib/3.x` 被不少服务
+#: （实证：paul.ren 一言库）按脚本流量 403 拒收，浏览器形态 UA 是普通客户端的通行证。
+#: 每请求可覆盖：do 节点 `params.ua` 给了就用之（允许站方明确的非浏览器场景）。
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/126.0.0.0 Safari/537.36"
+)
 
 #: dry_run 意图环的条数上限（稳定性审计 BUG-01 同类：常驻服务里只写不读的日志必须自己封顶）
 INTENTS_MAX = 200
@@ -132,6 +147,10 @@ class HTTPAdapter:
 
         try:
             req = request.Request(url, method=_method_of(action))
+            # AF-860：UA 默认浏览器形态（`Python-urllib/3.x` 被 paul.ren 等站 403 拒——
+            # 容器内实测）；`params.ua` 显式给了就覆盖（每请求可配置）。
+            ua = str(params.get("ua") or "").strip() or DEFAULT_USER_AGENT
+            req.add_header("User-Agent", ua)
             # 与四处第一方出站共用同一个收口点（F15）：不在这里再手写一遍 build_opener，
             # 否则"要不要重校验 Location"就有了两份可以各自漂移的实现。
             with guarded_open(req, allowed_hosts=self.allowed_hosts, timeout=self.timeout) as resp:

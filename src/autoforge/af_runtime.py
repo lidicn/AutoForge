@@ -29,6 +29,7 @@ from .af_adapters import (
     AfAdapter,
     HAAdapter,
     HTTPAdapter,
+    DEFAULT_HTTP_ALLOWED_HOSTS,
     InboxAdapter,
     MaAdapter,
     MockAdapter,
@@ -609,7 +610,7 @@ def build_runtime(
     *,
     clock: TimeSource | None = None,
     dry_run: bool = True,
-    http_allowed_hosts: tuple[str, ...] = (),
+    http_allowed_hosts: tuple[str, ...] | None = None,
     ma_endpoint: str = "",
     ma_token: str = "",
     tv_endpoint: str = "",
@@ -638,6 +639,12 @@ def build_runtime(
     registry = AdapterRegistry()
     registry.register(MockAdapter())
     registry.register(HAAdapter(dry_run=dry_run))
+    # AF-860（2026-12-17）：`http_allowed_hosts=None`（缺省）⇒ 用**运行期缺省白名单**
+    # （现含 paul.ren 一言库——谚语腿的在线源，出资人拍板）。显式传 tuple 则**原样生效**
+    # （`()`＝一律拒绝的既有语义不变，扫描期/运行期口径仍由调用方决定）。fail-closed
+    # 不松动：词表外的主机照样拒。
+    if http_allowed_hosts is None:
+        http_allowed_hosts = DEFAULT_HTTP_ALLOWED_HOSTS
     registry.register(HTTPAdapter(allowed_hosts=http_allowed_hosts, dry_run=dry_run))
     # 收件箱投递：`build_runtime` 是唯一的适配器收口点，仿真 / `_replay` / `/api/live/run` 都从这里拿，
     # 所以注册在这里 = 四面（CLI/HTTP/MCP/仿真）同一份能力，没有"某一面接不到 DB"的分裂。

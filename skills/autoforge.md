@@ -214,6 +214,18 @@ ha.switch.turn_on / ha.switch.turn_off
 
 例：`pass` 节点 `announce "离家 {{days:vars.away_since}} 天了，欢迎回家。室内 {{entity.sensor.temp}} 度，湿度百分之 {{entity.sensor.hum}}。"`
 
+### HTTP 出站（AF-860；do `adapter:"http"`）
+
+- **UA 默认浏览器形态**：请求自动带 `Mozilla/5.0 … Chrome/126`（`Python-urllib/3.x` 被
+  paul.ren 等站按脚本流量 403 拒）。要覆盖就在 do `params` 给 `ua` 键（每请求生效）。
+- **出站白名单缺省词表**：`paul.ren`（一言库）。词表外主机编译期 `HTTP_NOT_WHITELISTED`、
+  运行期同样拒（fail-closed，不隐式放行）；重定向目标也重过白名单。其它域名
+  （caiyunapp/jisilu/anysearch 等）另批评审后进词表，⛔ 不在 IR 里绕。
+- **L3 闸独立生效**：http 动作恒判 L3（外网请求默认拒绝需人工确认），与白名单是两道闸——
+  白名单过了不等于 L3 放行。
+
+例：`do d1 http.get {"url":"https://paul.ren/api/say"}` → `result.data` 是一言 JSON。
+
 ### 八种边
 
 | kind | 说明 |

@@ -19,7 +19,7 @@ from typing import Any
 
 import typer
 
-from .af_adapters import DEFAULT_HA_URL, HAAdapter, HAStateProvider, HATransport
+from .af_adapters import DEFAULT_HA_URL, DEFAULT_HTTP_ALLOWED_HOSTS, HAAdapter, HAStateProvider, HATransport
 from .af_atomic import atomic_write_text
 from .af_conf import ConfidenceStore, AUTO_MIN, SHADOW_LOW
 from .af_ir import IRValidationError, load_graph
@@ -118,9 +118,11 @@ def _gate(
             device_guard = None
 
     if device_guard is not None:
-        scanner = StaticScanner(graph, known_entities=known, device_guard=device_guard, entity_health=entity_health)
+        scanner = StaticScanner(graph, known_entities=known, device_guard=device_guard, entity_health=entity_health,
+                                http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS)
     else:
-        scanner = StaticScanner(graph, known_entities=known, entity_acl=_load_json_mapping(acl_path) or None, entity_health=entity_health)
+        scanner = StaticScanner(graph, known_entities=known, entity_acl=_load_json_mapping(acl_path) or None, entity_health=entity_health,
+                                http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS)
     result = scanner.scan()
     typer.echo("── 安全闸（forge build）──")
     typer.echo(result.render())
@@ -178,9 +180,9 @@ def build(
             data = json.loads(Path(entities).read_text(encoding="utf-8"))
             known = set(data) if isinstance(data, list) else set(data)
         scanner = (
-            StaticScanner(graph, known_entities=known, device_guard=DeviceGuardRegistry.from_file(guard))
+            StaticScanner(graph, known_entities=known, device_guard=DeviceGuardRegistry.from_file(guard), http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS)
             if guard
-            else StaticScanner(graph, known_entities=known, entity_acl=_load_json_mapping(acl) or None)
+            else StaticScanner(graph, known_entities=known, entity_acl=_load_json_mapping(acl) or None, http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS)
         )
         result = scanner.scan()
         typer.echo(
@@ -313,9 +315,14 @@ def _make_runtime(
         # af 只读取数族拿到的是干跑桩回执（`E_AF_DRYRUN`，没有 duration），v7 问询因此静默
         # 降级——而 d1 走 canary 的 HATransport 直连腿，把这个漏洞遮住了。
         # 口径：只有 `live=True`（真下发）才 `dry_run=False`；`dry_live` 腿保持 True（do 只记意图）。
+        # AF-860（2026-12-17）：W45 实证 watch 装配腿没传 `http_allowed_hosts` ⇒ HTTP 适配器
+        # 白名单恒空＝一律拒——`paul.ren` 谚语腿在 watch 进程里必死。显式传缺省词表
+        # （`DEFAULT_HTTP_ALLOWED_HOSTS`；⛔ 不靠 build_runtime 缺省参数，装配点显式传是
+        # AF-844 同款纪律）。
         runtime = build_runtime(
             graph, persist_dir=persist_dir, clock=SystemTimeSource(),
             store_root=store_root, dry_run=not live,
+            http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS,
         )
         provider = HAStateProvider(base_url=ha_url, token=ha_token, cfg=cfg)
         transport = HATransport(base_url=ha_url, token=ha_token, cfg=cfg)
@@ -1054,7 +1061,7 @@ def store_save(
     # R15-01 修复：CLI 归档同样过静态扫描闸（Tier-0 设备保护），与 MCP/HTTP/审批同源
     from .af_scanner import StaticScanner
 
-    _scan_res = StaticScanner(graph).scan()
+    _scan_res = StaticScanner(graph, http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS).scan()
     if _scan_res.errors:
         typer.echo("[静态扫描未通过] 拒绝归档（Tier-0 设备保护等）：", err=True)
         for _e in _scan_res.errors:

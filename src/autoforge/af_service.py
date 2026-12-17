@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from .af_adapters import DEFAULT_HA_URL, HAAdapter, HAStateProvider, HATransport
+from .af_adapters import DEFAULT_HA_URL, DEFAULT_HTTP_ALLOWED_HOSTS, HAAdapter, HAStateProvider, HATransport
 from .af_adapters.ha import ha_service_advice
 from .af_atomic import atomic_write_text
 from .af_catalog import DeviceCatalog
@@ -230,7 +230,7 @@ def _load_ir(ir: Mapping[str, Any] | None) -> Graph:
 
 
 def _scan(graph: Graph, known: Iterable[str] | None = None) -> list[dict[str, Any]]:
-    return _diagnostics(StaticScanner(graph, known_entities=known).scan())
+    return _diagnostics(StaticScanner(graph, known_entities=known, http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS).scan())
 
 
 def _ir_payload(graph: Graph) -> Any:
@@ -1307,6 +1307,7 @@ def save_graph(
         known_entities=known,
         device_guard=load_device_guard(store),
         entity_health=load_entity_health(store),
+        http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS,
     ).scan()
     if not scan.ok:
         # AF-704：同 submit_pending——拒绝消息带具名码（含 ENTITY_NOT_FOUND）。
@@ -1417,6 +1418,7 @@ def precheck_save_ir(store: GraphStore, ir: Mapping[str, Any] | None) -> list[di
         known_entities=known,
         device_guard=load_device_guard(store),
         entity_health=load_entity_health(store),
+        http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS,
     ).scan()
     warnings = [_diag(d) for d in scan.warnings]
     if not scan.ok:
@@ -2067,6 +2069,7 @@ def build(
         known_entities=known,
         device_guard=load_device_guard(store),
         entity_health=load_entity_health(store),
+        http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS,
     ).scan()
     # NL 渲染必须对坏图兜底（2026-10-17 敲打 N04 真根因）：扫描判红后，旧实现仍无条件
     # render_graph，而渲染器会重新走表达式/图结构——40 层嵌套表达式在 nl._expr_text 直接抛
@@ -2766,7 +2769,7 @@ def compile_text(text: str) -> dict[str, Any]:
             "diagnostics": [],
             "error": {"code": type(exc).__name__, "message": str(exc)},
         }
-    result = StaticScanner(graph).scan()
+    result = StaticScanner(graph, http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS).scan()
     return {
         "ok": result.ok,
         "ir": _ir_payload(graph),
@@ -2835,7 +2838,7 @@ def bootstrap_examples(store: GraphStore, examples_dir: str | Path) -> list[str]
             continue
         # ADM B-06：bootstrap 样例也过静态扫描，不安全的跳过
         try:
-            _scan = StaticScanner(graph, device_guard=load_device_guard(store), entity_health=load_entity_health(store)).scan()
+            _scan = StaticScanner(graph, device_guard=load_device_guard(store), entity_health=load_entity_health(store), http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS).scan()
             if not _scan.ok:
                 continue
         except Exception:
@@ -2854,7 +2857,7 @@ def bootstrap_examples(store: GraphStore, examples_dir: str | Path) -> list[str]
                 break
             # ADM B-06：版本化样例也过扫描
             try:
-                _vscan = StaticScanner(vg, device_guard=load_device_guard(store), entity_health=load_entity_health(store)).scan()
+                _vscan = StaticScanner(vg, device_guard=load_device_guard(store), entity_health=load_entity_health(store), http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS).scan()
                 if not _vscan.ok:
                     break
             except Exception:
@@ -3582,6 +3585,7 @@ def live_run(
         graph,
         device_guard=load_device_guard(store) if store else None,
         entity_health=load_entity_health(store) if store else None,
+        http_allowed_hosts=DEFAULT_HTTP_ALLOWED_HOSTS,
     ).scan()
     if not scan.ok:
         errors = [f"{d.code}: {d.message}" for d in scan.errors[:5]]
